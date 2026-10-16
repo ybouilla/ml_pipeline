@@ -25,25 +25,31 @@ conda install scikit-learn
 AIRFLOW_VERSION=2.9.3
 PYTHON_VERSION=3.10
 
-pip install "apache-airflow==${AIRFLOW_VERSION}" \
+# [statsd]   -> statsd client Airflow uses to emit metrics
+# [postgres] -> postgres provider + psycopg2-binary (metadata DB)
+pip install "apache-airflow[statsd,postgres]==${AIRFLOW_VERSION}" \
   --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
 
 pip install kubernetes # install dpd
 pip install graphviz
-pip install python-statsd # for monitoring
-pip install psycopg2-binary # for advanced metrics and using postgresql
+```
+or, equivalently, with the `requirements.txt`:
+```shell
+pip install -r requirements.txt \
+  --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
 ```
 
-* **statsd and prometheus**
-you might also need prometeus if tracking airflow metrics is required:
-first get the release from [https://github.com/prometheus/statsd_exporter/](https://github.com/prometheus/statsd_exporter/).
-second extract file from archive `tar xvsf <name-of-archive>` 
+* **statsd_exporter and prometheus**
+statsd_exporter is needed to turn Airflow's statsd metrics into Prometheus metrics:
+first get the release (`linux-amd64`) from [https://github.com/prometheus/statsd_exporter/releases](https://github.com/prometheus/statsd_exporter/releases).
+second extract file from archive `tar xvfz <name-of-archive>` 
 
 you should be able to run:
 
 ```shell
-
-./<name-of-archive>/statsd_exporter --statsd.listen-udp=:8125 --web.listen-address=:9102
+./<name-of-archive>/statsd_exporter \
+  --statsd.mapping-config=monitoring/statsd_mapping.yml \
+  --statsd.listen-udp=:8125 --web.listen-address=:9102
 ```
 
 **for prometheus**
@@ -95,7 +101,7 @@ then check if the path is ok. if this runs without error, then you are good to g
 ```
 
 ### B.2 Start airflow
-Type in your terminal
+Type in your terminal (terminal #1)
 ```shell
 sudo service postgresql start  # needed for airflow
 airflow scheduler
@@ -104,7 +110,7 @@ airflow scheduler
 The airflow DAG process is stored into : `./test_airflow/minimal_airflow.py`
 Use to access the id runs.
 
-Open another terminal and run: 
+Open another terminal (terminal #2) and run: 
 ```shell
 airflow db migrate
 airflow dags list-runs -d minimal_dag 
@@ -154,28 +160,100 @@ airflow dags  delete minimal_dag
 ```
 ### Apache Airflow: C.3. metrics, monitoring and logging
 ####  C.3.1 Monitoring
-+ using statsd, promotheus
++ using statsd, prometheus
+
+Pipeline: `Airflow --(statsd, UDP :8125)--> statsd_exporter --(:9102/metrics)--> Prometheus (:9090) --> Grafana (:3000)`
+
+Monitoring files:
+
+| File | Role |
+| ---- | ---- |
+| `monitoring/statsd_mapping.yml` | turns Airflow's dotted metric names into Prometheus metrics with `dag_id` / `task_id` / `state` / `pool` labels |
+| `monitoring/rules.yml` | Prometheus alerting rules |
+| `prometheus-3.12.0.linux-amd64/prometheus.yml` | scrape config (loads `rules.yml`) |
+
+**Enable metrics in Airflow** (`$AIRFLOW_HOME/airflow.cfg`)
+```ini
+[metrics]
+statsd_on = True
+statsd_host = 127.0.0.1
+statsd_port = 8125
+statsd_prefix = airflow
+```
+or with env vars:
+```shell
+export AIRFLOW__METRICS__STATSD_ON=True
+export AIRFLOW__METRICS__STATSD_HOST=127.0.0.1
+export AIRFLOW__METRICS__STATSD_PORT=8125
+export AIRFLOW__METRICS__STATSD_PREFIX=airflow
+```
+check with `airflow config get-value metrics statsd_on`. Restart the scheduler after a change.
 
 How to run?
 
-**start statsd**
+**start statsd_exporter**
+in a new terminal (#3)
 ```shell
-./<name-of-archive>/statsd_exporter --statsd.listen-udp=:8125 --web.listen-address=:9102
-./statsd_exporter-0.29.0.linux-386/statsd_exporter --statsd.listen-udp=:8125  --web.listen-address=:9102 # example
+./statsd_exporter-0.29.0.linux-386/statsd_exporter \
+  --statsd.mapping-config=monitoring/statsd_mapping.yml \
+  --statsd.listen-udp=:8125 --web.listen-address=:9102
+```
+check the mapping file without starting the exporter:
+```shell
+./statsd_exporter-0.29.0.linux-386/statsd_exporter --statsd.mapping-config=monitoring/statsd_mapping.yml --check-config
 ```
 
 then reach [http://localhost:9102/metrics](http://localhost:9102/metrics) or 
-```ssh
-curl http://localhost:9102/metrics
+```shell
+curl http://localhost:9102/metrics | grep ^airflow_
 ```
 **Start Prometheus**
+in a new terminal (#4)
 ```shell
 PROM_VERSION="3.12.0"
+./prometheus-${PROM_VERSION}.linux-amd64/promtool check config ./prometheus-${PROM_VERSION}.linux-amd64/prometheus.yml # also checks rules.yml
 ./prometheus-${PROM_VERSION}.linux-amd64/prometheus --config.file=./prometheus-${PROM_VERSION}.linux-amd64/prometheus.yml
-
 ```
 
-then reach [http://localhost:9090](access the UI: http://localhost:9090)
+then reach [http://localhost:9090](http://localhost:9090). Targets: [/targets](http://localhost:9090/targets), alerts: [/alerts](http://localhost:9090/alerts).
+
+**Useful queries** (Prometheus UI or Grafana panels)
+
+| What | Query |
+| ---- | ----- |
+| Scheduler alive (should be > 0) | `rate(airflow_scheduler_heartbeat[1m])` |
+| Task failures per DAG / task (last hour) | `sum by (dag_id, task_id) (increase(airflow_ti_finish{state="failed"}[1h]))` |
+| Task outcomes by state (last hour) | `sum by (state) (increase(airflow_ti_finish{dag_id!=""}[1h]))` |
+| DAG run success / failure count (last day) | `sum by (dag_id, state) (increase(airflow_dagrun_duration_count[1d]))` |
+| Average DAG run duration (s) | `sum by (dag_id) (rate(airflow_dagrun_duration_sum{state="success"}[1h])) / sum by (dag_id) (rate(airflow_dagrun_duration_count{state="success"}[1h]))` |
+| p95 DAG run duration (s) | `histogram_quantile(0.95, sum by (dag_id, le) (rate(airflow_dagrun_duration_bucket{state="success"}[1h])))` |
+| p95 task duration (s) | `histogram_quantile(0.95, sum by (dag_id, task_id, le) (rate(airflow_task_duration_bucket{dag_id!=""}[1h])))` |
+| Scheduling delay (s) | `histogram_quantile(0.95, sum by (dag_id, le) (rate(airflow_dagrun_schedule_delay_bucket[1h])))` |
+| Executor saturation | `airflow_executor_open_slots`, `airflow_executor_queued_tasks`, `airflow_executor_running_tasks` |
+| Pool usage | `airflow_pool_running_slots`, `airflow_pool_open_slots`, `airflow_pool_starving_tasks` |
+| DAG import errors | `airflow_dag_processing_import_errors` |
+| Total DAG parse time (s) | `airflow_dag_processing_total_parse_time` |
+| Seconds since each DAG file was parsed | `airflow_dag_processing_last_run_seconds_ago` |
+
+Airflow 2.9 also emits `ti_finish`, `task_duration` and `operator_successes` without any labels (a total over all DAGs). Filter with `{dag_id!=""}` to avoid counting those twice.
+
+Metrics only show up after Airflow has emitted them once. statsd_exporter keeps them in memory, so restarting it clears them until the next DAG run. For example, `ti_finish{state="failed"}` appears after the first failed task.
+
+**Alerts** (`monitoring/rules.yml`)
+
+| Alert | Fires when |
+| ----- | ---------- |
+| `StatsdExporterDown` | Prometheus cannot scrape statsd_exporter for 1 min |
+| `AirflowSchedulerDown` | no scheduler heartbeat for 2 min |
+| `AirflowDagImportErrors` | at least one DAG file fails to import for 5 min |
+| `AirflowDagFileStale` | a DAG file has not been parsed for over 10 min |
+| `AirflowExecutorSaturated` | executor has had no free slots for 10 min |
+| `AirflowDagRunFailed` | a DAG run failed in the last 15 min |
+| `AirflowTaskFailed` | a task failed in the last 15 min |
+| `AirflowDagRunSlow` | p95 run duration over 1h is more than twice the p95 over 1d |
+
+check the rules: `./prometheus-3.12.0.linux-amd64/promtool check rules monitoring/rules.yml`.
+Alerts are visible on [/alerts](http://localhost:9090/alerts). Sending notifications (mail, Slack...) requires Alertmanager or Grafana alerting.
 
 ####  C.4. Apache Airflow Logging
 
@@ -192,7 +270,7 @@ for everything to run, you should lunch at least:
 
 ### Monitoring through Grafana
 
-In another terminal, lunch grafana by entering:
+In another terminal (terminal #5), lunch grafana by entering:
 ```shell
 sudo grafana-server   --homepath /usr/share/grafana   --config /etc/grafana/grafana.ini
 ```
@@ -201,7 +279,7 @@ then reach [http://localhost:3000](http://localhost:3000)
 
 You should expect from grafana the following dashboard
 
-![screenshot_grafana_metrics](./imgs/grafana_metrics_ml_pipeleine.png)
+![screenshot_grafana_metrics](./imgs/pipeline_monitoringv2.png)
 
 ---------------------------------------------------------
 
@@ -246,24 +324,7 @@ run prometheus
 access the UI: http://localhost:9090
 command to enter in the UI:
 
-DAG parse duration
-```
-rate(airflow_dag_processing_last_duration_sum[5m])
-/
-rate(airflow_dag_processing_last_duration_count[5m])
-```
-Import errors
-```
-airflow_dag_processing_import_errors
-```
-Queue size
-```
-airflow_dag_processing_file_path_queue_size
-```
-DAG file updates
-```
-increase(airflow_dag_processing_file_path_queue_update_count[1h])
-```
+see the **Useful queries** table in section C.3.1.
 grafana
 install grafana
 ```shell
@@ -275,9 +336,23 @@ sudo grafana-server   --homepath /usr/share/grafana   --config /etc/grafana/graf
 ```
 reach grafana : http://localhost:3000
 
-user : airflow
+user : admin
 password = airflow
 
+#### TODO: display logs
+
+workflow: Airflow Workers/Scheduler
+          ↓
+      Log files
+          ↓
+       Promtail
+          ↓
+         Loki
+          ↓
+       Grafana
+
+## Nice use case:
+simulate a model drift and see if monitoring triggers alerts
 
 #### TODO: in mlflow; remove pickle
 
@@ -296,3 +371,7 @@ idea: build a ai agent that is lightweight enough
 | Memory       | SQLite                       |
 | Vector Store | None initially               |
 
+## Troubleshooting
+
+to reset grafana password enter:
+sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini admin reset-admin-password 
