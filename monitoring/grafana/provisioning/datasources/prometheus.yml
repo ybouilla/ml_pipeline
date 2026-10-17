@@ -1,0 +1,11 @@
+# Prometheus datasource with a fixed uid, so alert rules can reference it.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus (airflow)
+    uid: prometheus-airflow
+    type: prometheus
+    access: proxy
+    url: http://localhost:9090
+    jsonData:
+      timeInterval: 15s   # matches scrape_interval in prometheus.yml

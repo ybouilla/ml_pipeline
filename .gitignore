@@ -1,0 +1,20 @@
+# secrets (Discord webhook, ...)
+monitoring/secrets/
+
+# runtime data
+data/
+alertmanager_data/
+mlruns/
+mlflow.db
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# downloaded binaries and archives
+*.tar.gz
+*sha256sums.txt
+alertmanager-*/
+statsd_exporter-*/
+prometheus-*/*
+!prometheus-*/prometheus.yml

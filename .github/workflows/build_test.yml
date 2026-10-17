@@ -1,0 +1,114 @@
+# CI: validate the monitoring stack configuration and the Airflow DAGs.
+name: Tests
+
+on:
+  push:
+    branches:
+      - dev
+      - master
+
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - ready_for_review
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+# cancel a running workflow when a newer commit is pushed to the same branch/PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  AIRFLOW_VERSION: "2.9.3"
+  PROM_VERSION: "3.12.0"
+  AM_VERSION: "0.34.1"
+  STATSD_EXPORTER_VERSION: "0.29.0"
+
+jobs:
+  monitoring:
+    name: Monitoring config (Prometheus, Alertmanager, statsd, Grafana)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash   # stop at the first failing command
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.28"          # install a specific version of uv
+          activate-environment: true  # create .venv and activate it for all following steps
+
+      - name: Download and verify Prometheus tools
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/bin"; mkdir -p "$BIN"; cd "$RUNNER_TEMP"
+
+          # download <github repo> <name> <version>, check sha256, extract into $BIN
+          download() {
+            local repo=$1 name=$2 version=$3
+            local file="${name}-${version}.linux-amd64.tar.gz"
+            local url="https://github.com/prometheus/${repo}/releases/download/v${version}"
+            curl -fsSLO "${url}/${file}"
+            curl -fsSL "${url}/sha256sums.txt" | grep " ${file}\$" | sha256sum -c -
+            tar xzf "${file}" --strip-components=1 -C "$BIN"
+          }
+          download prometheus      prometheus      "$PROM_VERSION"
+          download alertmanager    alertmanager    "$AM_VERSION"
+          download statsd_exporter statsd_exporter "$STATSD_EXPORTER_VERSION"
+
+          echo "$BIN" >> "$GITHUB_PATH"
+
+      - name: Check Prometheus config and alert rules
+        run: promtool check config prometheus-${PROM_VERSION}.linux-amd64/prometheus.yml
+
+      - name: Unit-test alert rules
+        run: promtool test rules monitoring/tests/rules_test.yml
+
+      - name: Check Alertmanager config
+        run: amtool check-config monitoring/alertmanager.yml
+
+      - name: Check statsd_exporter mapping
+        run: statsd_exporter --statsd.mapping-config=monitoring/statsd_mapping.yml --check-config
+
+      - name: Install test dependencies
+        run: uv pip install pytest pyyaml
+
+      - name: Test configs and statsd mapping
+        env:
+          STATSD_EXPORTER: ${{ runner.temp }}/bin/statsd_exporter
+        run: pytest tests/monitoring -v
+
+  dags:
+    name: Airflow DAGs
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.28"          # install a specific version of uv
+          activate-environment: true  # create .venv and activate it for all following steps
+      - name: Install Airflow
+        run: |
+          set -euo pipefail
+          CONSTRAINTS="https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+          uv pip install "apache-airflow[statsd,postgres]==${AIRFLOW_VERSION}" pytest --constraint "$CONSTRAINTS"
+      - name: Test DAGs
+        run: pytest tests/dags -v

@@ -1,0 +1,84 @@
+# Prometheus alerting rules for Airflow (metric names follow statsd_mapping.yml).
+# Validate: promtool check rules monitoring/rules.yml
+# Firing/pending alerts: http://localhost:9090/alerts
+
+groups:
+  - name: airflow-health
+    rules:
+      - alert: StatsdExporterDown
+        expr: up{job="airflow-statsd"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "statsd_exporter is not reachable"
+          description: "Prometheus cannot scrape {{ $labels.instance }}; no Airflow metrics are being collected."
+
+      - alert: AirflowSchedulerDown
+        # statsd_exporter keeps the last counter value after the scheduler dies,
+        # so a flat heartbeat counter means the scheduler stopped.
+        expr: absent(airflow_scheduler_heartbeat) or rate(airflow_scheduler_heartbeat[5m]) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Airflow scheduler is not heartbeating"
+
+      - alert: AirflowDagImportErrors
+        expr: airflow_dag_processing_import_errors > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} DAG file(s) fail to import"
+          description: "Check the Airflow UI or `airflow dags list-import-errors`."
+
+      - alert: AirflowDagFileStale
+        expr: airflow_dag_processing_last_run_seconds_ago > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DAG file {{ $labels.dag_file }} not parsed for over 10 minutes"
+
+      - alert: AirflowExecutorSaturated
+        expr: airflow_executor_open_slots == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Executor has had no free slots for 10 minutes"
+
+  - name: airflow-pipelines
+    rules:
+      # The `unless ... offset 15m` part catches a failed series that did not
+      # exist 15 min ago (first failure after an exporter restart), which
+      # increase() alone reports as 0.
+      - alert: AirflowDagRunFailed
+        expr: |
+          increase(airflow_dagrun_duration_count{state="failed"}[15m]) > 0
+            or (airflow_dagrun_duration_count{state="failed"} unless airflow_dagrun_duration_count{state="failed"} offset 15m)
+        labels:
+          severity: warning
+        annotations:
+          summary: "DAG {{ $labels.dag_id }} had a failed run in the last 15 minutes"
+
+      - alert: AirflowTaskFailed
+        expr: |
+          increase(airflow_ti_finish{state="failed"}[15m]) > 0
+            or (airflow_ti_finish{state="failed"} > 0 unless airflow_ti_finish{state="failed"} offset 15m)
+        labels:
+          severity: warning
+        annotations:
+          summary: "Task {{ $labels.dag_id }}.{{ $labels.task_id }} failed in the last 15 minutes"
+
+      - alert: AirflowDagRunSlow
+        # p95 duration over the last hour is twice the p95 over the last day.
+        expr: |
+          histogram_quantile(0.95, sum by (dag_id, le) (rate(airflow_dagrun_duration_bucket{state="success"}[1h])))
+            > 2 * histogram_quantile(0.95, sum by (dag_id, le) (rate(airflow_dagrun_duration_bucket{state="success"}[1d])))
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "DAG {{ $labels.dag_id }} runs are much slower than usual"

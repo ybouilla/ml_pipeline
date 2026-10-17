@@ -1,0 +1,14 @@
+# Discord contact point. The webhook URL comes from the DISCORD_WEBHOOK_URL
+# environment variable set when starting grafana-server (see readme).
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: discord
+    receivers:
+      - uid: discord-airflow
+        type: discord
+        settings:
+          url: ${DISCORD_WEBHOOK_URL}
+          title: "[Grafana] {{ template \"default.title\" . }}"
+        disableResolveMessage: false

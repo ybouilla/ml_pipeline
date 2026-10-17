@@ -253,7 +253,102 @@ Metrics only show up after Airflow has emitted them once. statsd_exporter keeps 
 | `AirflowDagRunSlow` | p95 run duration over 1h is more than twice the p95 over 1d |
 
 check the rules: `./prometheus-3.12.0.linux-amd64/promtool check rules monitoring/rules.yml`.
-Alerts are visible on [/alerts](http://localhost:9090/alerts). Sending notifications (mail, Slack...) requires Alertmanager or Grafana alerting.
+Alerts are visible on [/alerts](http://localhost:9090/alerts).
+
+####  C.3.2 Sending alerts to Discord
+
+Two independent paths, both sending to the same Discord channel:
+
+```
+Option A:  Prometheus (monitoring/rules.yml) ──▶ Alertmanager :9093 ──▶ Discord   "[Alertmanager] ..."
+Option B:  Grafana (provisioning/alerting/rules.yml) ──────────────────▶ Discord   "[Grafana] ..."
+```
+
+Option B mirrors 3 of the Prometheus rules (scheduler down, task failed, import errors), so with both running these alerts arrive twice, once with each prefix. Stop one of them if you only want one message.
+
+**1. Discord webhook (once)**
+
+In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. Store it outside git:
+```shell
+mkdir -p monitoring/secrets
+echo 'https://discord.com/api/webhooks/...' > monitoring/secrets/discord_webhook
+chmod 600 monitoring/secrets/discord_webhook
+```
+`monitoring/secrets/` is in `.gitignore`. Never commit the URL: anyone with it can post in your channel.
+
+**2. Option A: Alertmanager**
+
+install (already done for 0.34.1):
+```shell
+AM_VERSION="0.34.1"
+wget https://github.com/prometheus/alertmanager/releases/download/v${AM_VERSION}/alertmanager-${AM_VERSION}.linux-amd64.tar.gz
+wget -O am_sha256sums.txt https://github.com/prometheus/alertmanager/releases/download/v${AM_VERSION}/sha256sums.txt
+grep "alertmanager-${AM_VERSION}.linux-amd64.tar.gz" am_sha256sums.txt | sha256sum -c -
+tar xvfz alertmanager-${AM_VERSION}.linux-amd64.tar.gz
+```
+run it (new terminal):
+```shell
+./alertmanager-0.34.1.linux-amd64/amtool check-config monitoring/alertmanager.yml
+./alertmanager-0.34.1.linux-amd64/alertmanager --config.file=monitoring/alertmanager.yml --storage.path=alertmanager_data
+```
+UI: [http://localhost:9093](http://localhost:9093). Prometheus already sends to it (`alerting:` in `prometheus.yml`); restart Prometheus after changing that file.
+
+Behaviour (`monitoring/alertmanager.yml`):
+- alerts are grouped by `alertname` + `dag_id`, re-sent every 4h while firing, and a "resolved" message is sent when they stop
+- `severity="info"` alerts (`AirflowDagRunSlow`) are not sent
+- if `StatsdExporterDown` fires, `AirflowSchedulerDown` / `AirflowDagFileStale` are muted (same root cause)
+
+test the Discord delivery without Airflow:
+```shell
+./alertmanager-0.34.1.linux-amd64/amtool alert add TestAlert severity=warning --annotation=summary="test from amtool" --alertmanager.url=http://localhost:9093
+```
+mute an alert while working on something: Alertmanager UI → New Silence (or `amtool silence add alertname=AirflowSchedulerDown --duration=1h --comment=maintenance --alertmanager.url=http://localhost:9093`).
+
+**3. Option B: Grafana alerting**
+
+Files in `monitoring/grafana/provisioning/`:
+
+| File | Role |
+| ---- | ---- |
+| `datasources/prometheus.yml` | Prometheus datasource with fixed uid `prometheus-airflow` (used by the rules) |
+| `alerting/contact_points.yml` | Discord contact point, URL read from `DISCORD_WEBHOOK_URL` |
+| `alerting/policies.yml` | sends every Grafana alert to Discord |
+| `alerting/rules.yml` | `AirflowSchedulerDown`, `AirflowTaskFailed`, `AirflowDagImportErrors` |
+
+start Grafana with the provisioning folder and the webhook (replaces the command in "Monitoring through Grafana"):
+```shell
+sudo DISCORD_WEBHOOK_URL="$(cat monitoring/secrets/discord_webhook)" \
+     GF_PATHS_PROVISIONING="$(pwd)/monitoring/grafana/provisioning" \
+     grafana-server --homepath /usr/share/grafana --config /etc/grafana/grafana.ini
+```
+then in Grafana: Alerting → Alert rules (folder *Airflow*) and Alerting → Contact points → discord → **Test**. Provisioned items are read-only in the UI: edit the YAML files and restart Grafana.
+
+**4. Test the alerts end to end**
+
+| Alert | How to trigger | Fires after |
+| ----- | -------------- | ----------- |
+| `AirflowTaskFailed`, `AirflowDagRunFailed` | `airflow dags unpause failing_dag && airflow dags trigger failing_dag` (`test_airflow/failing_dag.py` always fails) | ~1 min |
+| `AirflowSchedulerDown` | stop `airflow scheduler` | ~3 min |
+| `StatsdExporterDown` | stop statsd_exporter | ~1-2 min |
+| `AirflowDagImportErrors` | add a file with a syntax error to the DAG folder | ~6 min |
+
+Restore the scheduler/exporter/DAG file afterwards: a "resolved" message follows.
+
+####  C.3.3 Tests and CI
+
+`.github/workflows/build_test.yml` runs on pushes to `dev`/`master` and on PRs to `master`, with two jobs:
+
+| Job | What it checks |
+| --- | -------------- |
+| `monitoring` | `promtool check config` (+ rules), `promtool test rules monitoring/tests/rules_test.yml` (alert unit tests), `amtool check-config`, statsd mapping `--check-config`, then `pytest tests/monitoring`: YAML/JSON validity, no Discord webhook committed, Grafana rules reference the provisioned datasource, and a live statsd_exporter test that checks Airflow metrics get the right labels |
+| `dags` | installs Airflow 2.9.3 with its constraints, then `pytest tests/dags`: no import errors, DAG structure and schedules, task callables (`failing_dag` must fail, without retries) |
+
+run locally (from the repo root, in the airflow env, with `pip install pytest`):
+```shell
+./prometheus-3.12.0.linux-amd64/promtool test rules monitoring/tests/rules_test.yml
+pytest            # tests/dags + tests/monitoring (statsd test uses ./statsd_exporter-*/)
+```
+The DAG tests use a temporary `AIRFLOW_HOME` and SQLite, so they never touch `~/airflow` or Postgres.
 
 ####  C.4. Apache Airflow Logging
 
@@ -267,6 +362,8 @@ for everything to run, you should lunch at least:
 - airflow scheduler
 - statds
 - prometheus
+- alertmanager (optional, for Discord alerts from Prometheus)
+- grafana
 
 ### Monitoring through Grafana
 
@@ -375,3 +472,5 @@ idea: build a ai agent that is lightweight enough
 
 to reset grafana password enter:
 sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini admin reset-admin-password 
+
+see : https://github.com/soma-smart/Fakelake

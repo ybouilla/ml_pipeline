@@ -8,8 +8,7 @@ global:
 alerting:
   alertmanagers:
     - static_configs:
-        - targets:
-          # - alertmanager:9093
+        - targets: ["localhost:9093"]
 
 # Load rules once and periodically evaluate them according to the global 'evaluation_interval'.
 # Paths are relative to this file.

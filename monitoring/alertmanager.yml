@@ -1,0 +1,29 @@
+# Alertmanager: receives firing alerts from Prometheus (monitoring/rules.yml)
+# and sends them to Discord.
+# Validate: ./alertmanager-0.34.1.linux-amd64/amtool check-config monitoring/alertmanager.yml
+# UI: http://localhost:9093
+
+route:
+  receiver: discord
+  group_by: [alertname, dag_id]
+  group_wait: 30s       # wait to batch alerts that fire together
+  group_interval: 5m    # wait before sending new alerts added to an existing group
+  repeat_interval: 4h   # re-notify while an alert keeps firing
+  routes:
+    # info-level alerts (AirflowDagRunSlow) are visible in the UI but not sent.
+    - matchers: ['severity="info"']
+      receiver: blackhole
+
+receivers:
+  - name: discord
+    discord_configs:
+      # Webhook URL is a secret: keep it out of git (monitoring/secrets/ is gitignored).
+      - webhook_url_file: /home/user/ml_pipelines/monitoring/secrets/discord_webhook
+        send_resolved: true
+        title: '[Alertmanager] {{ template "discord.default.title" . }}'
+  - name: blackhole
+
+inhibit_rules:
+  # If the exporter is down, every Airflow metric disappears: only report the root cause.
+  - source_matchers: ['alertname="StatsdExporterDown"']
+    target_matchers: ['alertname=~"AirflowSchedulerDown|AirflowDagFileStale"']
