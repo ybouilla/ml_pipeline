@@ -378,6 +378,106 @@ You should expect from grafana the following dashboard
 
 ![screenshot_grafana_metrics](./imgs/pipeline_monitoringv2.png)
 
+
+
+# D. Customer segmentation pipeline (Fakelake → DuckDB → auto-clustering)
+
+```
+Fakelake (YAML → parquet)  →  DuckDB warehouse  →  auto-clustering  →  DuckDB mart.customer_clusters
+segmentation/fakelake/*.yaml   raw → staging → mart        ↓ MLflow (params, metrics, all trials, model)
+                                                           ↓ statsd → Prometheus → Grafana (airflow_segmentation_*)
+```
+
+### D.1 Install
+
+* **Fakelake** (Linux binary, no checksum published by the project: the hash below is the one used in CI)
+```shell
+mkdir -p fakelake-1.7.2 && cd fakelake-1.7.2
+wget -O fakelake.tar.gz https://github.com/soma-smart/Fakelake/releases/download/v1.7.2/fakelake-x86_64-unknown-linux-musl.tar.gz
+echo "5f252657f075c968ef5685694c4df80ba80ee0bc6a95356f220ae07805be6407  fakelake.tar.gz" | sha256sum -c -
+tar xzf fakelake.tar.gz && ./fakelake --version && cd ..
+```
+* **DuckDB** in the airflow env: `pip install duckdb` (scikit-learn, pandas, pyarrow and mlflow are already there)
+
+### D.2 Data: one Fakelake config per customer segment
+
+Inside one Fakelake config, columns are independent uniform draws: there is no structure to cluster. So each segment (`premium`, `occasional`, `young_frequent`, `lapsed`) is its own config in `segmentation/fakelake/` with its own value ranges, and a constant `segment` column with the ground truth. It is never used as a feature, only to evaluate the clustering (adjusted Rand index).
+
+To simulate **drift**, change the ranges of one segment and rerun.
+
+### D.3 Warehouse layers (`lake/warehouse.duckdb`)
+
+| Table | Built by | Content |
+| ----- | -------- | ------- |
+| `raw.customers_*` | `warehouse.load_raw` | one table per parquet file, as generated |
+| `staging.customers` | `sql/staging_customers.sql` | union of all segments, typed, one row per `customer_id` |
+| `mart.customer_features` | `sql/mart_customer_features.sql` | clustering features, rows with a missing feature dropped |
+| `mart.customer_clusters` | `train.run_segmentation` | cluster of each customer + algorithm + MLflow run id |
+| `mart.cluster_profiles` | `sql/mart_cluster_profiles.sql` | size and average features per cluster |
+
+Data quality checks (`segmentation/quality.py`) run on staging and stop the pipeline on: duplicated ids, rows lost in de-duplication, more than 5% nulls, values out of range.
+
+explore the warehouse:
+```shell
+python -c "import duckdb; print(duckdb.connect('lake/warehouse.duckdb', read_only=True).sql('SELECT * FROM mart.cluster_profiles'))"
+```
+
+### D.4 Auto-clustering (`segmentation/autocluster.py`)
+
+Tries 2 scalers (standard, robust) × {KMeans, Gaussian mixture, Birch} for k = 2…8, plus DBSCAN with 3 `eps` values (48 trials), and keeps the trial with the best **score = silhouette × (1 − noise fraction)**. The penalty prevents DBSCAN from "winning" by labelling hard points as noise. Every trial is logged to MLflow (`trials.json`).
+
+Current result: GMM, robust scaler, k = 4, silhouette 0.62, **ARI 1.0** (the 4 Fakelake segments are recovered exactly).
+
+Lessons learnt while building it:
+- `avg_basket = spend / orders` is in the mart but **not** a clustering feature: its heavy tail (900 € in 1 order) split segments artificially (ARI 0.89 with it).
+- The silhouette does not know the truth: with overlapping segments it preferred k = 3 (merging `lapsed` and `occasional`). Always check the ARI when ground truth exists.
+
+### D.5 Run
+
+```shell
+python -m segmentation.pipeline                 # full run, logs to MLflow (experiment customer_segmentation)
+python -m segmentation.pipeline --rows 500 --no-mlflow
+```
+or with Airflow: DAG `customer_segmentation` (`test_airflow/customer_segmentation.py`), `@daily`, one active run at a time (DuckDB has a single writer):
+```shell
+airflow dags unpause customer_segmentation
+airflow dags trigger customer_segmentation
+```
+The last task sends `segmentation.silhouette`, `segmentation.adjusted_rand_index`, `segmentation.n_clusters`... to statsd, visible in Prometheus as `airflow_segmentation_*`.
+
+MLflow: `mlflow ui` from the repo root, experiment *customer_segmentation*.
+
+### D.6 Tests
+
+`tests/segmentation/`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, and an end-to-end run on 400 rows per segment (requires the fakelake binary, `FAKELAKE_BIN` or `./fakelake-*/`). Run in CI by the `segmentation` job.
+
+## Nice use case:
+simulate a model drift and see if monitoring triggers alerts
+
+#### TODO: in mlflow; remove pickle
+
+airflow commands
+
+
+####  TODO: build agent ai
+idea: build a ai agent that is lightweight enough
+
+| Component    | Choice                       |
+| ------------ | ---------------------------- |
+| Model        | Qwen 2.5 0.5B (Q4)           |
+| Runtime      | llama.cpp   / pydentic                 |
+| Agent Logic  | Custom Python                |
+| Tool Calls   | Function dispatch dictionary |
+| Memory       | SQLite                       |
+| Vector Store | None initially               |
+
+## Troubleshooting
+
+to reset grafana password enter:
+sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini admin reset-admin-password 
+
+see : https://github.com/soma-smart/Fakelake
+
 ---------------------------------------------------------
 
 install posgtgresql
@@ -447,30 +547,3 @@ workflow: Airflow Workers/Scheduler
          Loki
           ↓
        Grafana
-
-## Nice use case:
-simulate a model drift and see if monitoring triggers alerts
-
-#### TODO: in mlflow; remove pickle
-
-airflow commands
-
-
-####  TODO: build agent ai
-idea: build a ai agent that is lightweight enough
-
-| Component    | Choice                       |
-| ------------ | ---------------------------- |
-| Model        | Qwen 2.5 0.5B (Q4)           |
-| Runtime      | llama.cpp   / pydentic                 |
-| Agent Logic  | Custom Python                |
-| Tool Calls   | Function dispatch dictionary |
-| Memory       | SQLite                       |
-| Vector Store | None initially               |
-
-## Troubleshooting
-
-to reset grafana password enter:
-sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini admin reset-admin-password 
-
-see : https://github.com/soma-smart/Fakelake

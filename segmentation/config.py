@@ -1,0 +1,51 @@
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PACKAGE_DIR.parent
+FAKELAKE_CONFIGS = PACKAGE_DIR / "fakelake"
+SQL_DIR = PACKAGE_DIR / "sql"
+
+# Columns of mart.customer_features used for clustering.
+# avg_basket (= spend / orders) is kept in the mart for the cluster profiles but
+# not clustered on: its heavy tail (900 EUR / 1 order) splits segments
+# artificially (ARI 0.89 with it, 1.0 without on the Fakelake segments).
+FEATURES = ["annual_spend", "orders_per_year", "age", "days_since_last_order"]
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Where the lake lives: raw parquet files + the DuckDB warehouse file."""
+
+    lake_dir: Path
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.lake_dir / "raw"
+
+    @property
+    def warehouse(self) -> Path:
+        return self.lake_dir / "warehouse.duckdb"
+
+
+def default_paths() -> Paths:
+    return Paths(Path(os.environ.get("SEGMENTATION_LAKE_DIR", REPO_ROOT / "lake")))
+
+
+def find_fakelake() -> str:
+    """$FAKELAKE_BIN, else ./fakelake-*/fakelake in the repo, else `fakelake` on PATH."""
+    if os.environ.get("FAKELAKE_BIN"):
+        return os.environ["FAKELAKE_BIN"]
+    local = sorted(REPO_ROOT.glob("fakelake-*/fakelake"))
+    if local:
+        return str(local[-1])
+    found = shutil.which("fakelake")
+    if not found:
+        raise FileNotFoundError("fakelake binary not found: set FAKELAKE_BIN or put it on PATH")
+    return found
+
+
+def default_mlflow_uri() -> str:
+    return os.environ.get("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_ROOT / 'mlflow.db'}")

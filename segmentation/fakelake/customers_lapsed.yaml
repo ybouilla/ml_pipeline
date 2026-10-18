@@ -1,0 +1,33 @@
+# Segment "lapsed": used to spend well, but stopped ordering (churn risk).
+columns:
+  - name: customer_id
+    provider: Increment.integer
+    start: 400000
+  - name: segment
+    provider: Constant.string
+    data: lapsed
+  - name: email
+    provider: Person.email
+  - name: annual_spend
+    provider: Random.Number.f64
+    min: 1500.0
+    max: 4000.0
+  - name: orders_per_year
+    provider: Random.Number.i32
+    min: 10
+    max: 21
+  - name: age
+    provider: Random.Number.i32
+    min: 30
+    max: 61
+    presence: 0.98
+  - name: days_since_last_order
+    provider: Random.Number.i32
+    min: 240
+    max: 541
+
+info:
+  output_name: customers_lapsed
+  output_format: parquet
+  rows: 2_000
+  seed: 4

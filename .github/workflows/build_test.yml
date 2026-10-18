@@ -29,8 +29,46 @@ env:
   PROM_VERSION: "3.12.0"
   AM_VERSION: "0.34.1"
   STATSD_EXPORTER_VERSION: "0.29.0"
+  FAKELAKE_VERSION: "1.7.2"
+  # Fakelake publishes no checksum file: hash of fakelake-x86_64-unknown-linux-musl.tar.gz v1.7.2
+  FAKELAKE_SHA256: "5f252657f075c968ef5685694c4df80ba80ee0bc6a95356f220ae07805be6407"
 
 jobs:
+  segmentation:
+    name: Segmentation pipeline (Fakelake, DuckDB, auto-clustering)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.28"
+          activate-environment: true
+
+      - name: Download and verify Fakelake
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/bin"; mkdir -p "$BIN"; cd "$RUNNER_TEMP"
+          curl -fsSL -o fakelake.tar.gz \
+            "https://github.com/soma-smart/Fakelake/releases/download/v${FAKELAKE_VERSION}/fakelake-x86_64-unknown-linux-musl.tar.gz"
+          echo "${FAKELAKE_SHA256}  fakelake.tar.gz" | sha256sum -c -
+          tar xzf fakelake.tar.gz -C "$BIN"
+          echo "FAKELAKE_BIN=$BIN/fakelake" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: uv pip install duckdb scikit-learn pandas pyarrow pyyaml pytest
+
+      - name: Test segmentation (unit + end-to-end on small Fakelake data)
+        run: pytest tests/segmentation -v
+
+
   monitoring:
     name: Monitoring config (Prometheus, Alertmanager, statsd, Grafana)
     runs-on: ubuntu-24.04
