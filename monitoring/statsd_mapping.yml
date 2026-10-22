@@ -90,6 +90,15 @@ mappings:
     labels:
       pool: "$2"
 
+  # ---------- Segmentation model (customer_segmentation DAG, emit_metrics) ----------
+  # Per-feature drift score (Wasserstein, see segmentation/drift.py). The other
+  # gauges keep their default name: airflow_segmentation_silhouette,
+  # airflow_segmentation_drift_share, ...
+  - match: "airflow.segmentation.drift.*"
+    name: "airflow_segmentation_feature_drift"
+    labels:
+      feature: "$1"
+
   # ---------- DAG file processing ----------
   - match: "airflow.dag_processing.last_duration.*"
     name: "airflow_dag_processing_last_duration"

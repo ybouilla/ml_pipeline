@@ -1,4 +1,6 @@
 """End-to-end run on small Fakelake data (skipped if the fakelake binary is missing)."""
+from pathlib import Path
+
 import pytest
 
 from segmentation import pipeline, warehouse
@@ -12,8 +14,17 @@ def run(tmp_path_factory):
     except FileNotFoundError:
         pytest.skip("fakelake binary not found (set FAKELAKE_BIN)")
     paths = Paths(tmp_path_factory.mktemp("lake"))
-    metrics = pipeline.run_all(paths, rows=400, log_to_mlflow=False, k_range=range(2, 7))
+    metrics = pipeline.run_all(paths, rows=400, log_to_mlflow=False, check_drift=False,
+                               k_range=range(2, 7))
     return paths, metrics
+
+
+def test_reports_and_drift_snapshots_are_written(run):
+    paths, _ = run
+    assert (paths.reports_dir / "segmentation_report.html").stat().st_size > 0
+    # first run: the current features also become the drift reference
+    for key in ("current_path", "reference_path"):
+        assert Path(paths.drift_files[key]).exists()
 
 
 def test_recovers_the_fakelake_segments(run):

@@ -82,3 +82,24 @@ groups:
           severity: info
         annotations:
           summary: "DAG {{ $labels.dag_id }} runs are much slower than usual"
+
+  - name: segmentation-model
+    rules:
+      # Gauges are set once per DAG run and kept by statsd_exporter until the
+      # next run: the alert stays active as long as the last run drifted.
+      # Threshold = DRIFT_SHARE in segmentation/drift.py.
+      - alert: SegmentationDataDrift
+        expr: airflow_segmentation_drift_share >= 0.5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Customer features drifted: {{ $value | humanizePercentage }} of the features"
+          description: "See the Evidently report (lake/drift/drift_report.html or the MLflow run); per feature: airflow_segmentation_feature_drift."
+
+      - alert: SegmentationQualityLow
+        # 4 well-separated Fakelake segments give a silhouette around 0.6
+        expr: airflow_segmentation_silhouette < 0.4
+        labels:
+          severity: warning
+        annotations:
+          summary: "Clustering silhouette dropped to {{ $value | printf \"%.2f\" }}"

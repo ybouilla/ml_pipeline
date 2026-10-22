@@ -75,6 +75,13 @@ def read_table(con, name: str) -> pd.DataFrame:
     return con.execute(f"SELECT * FROM {_check_name(name)}").df()
 
 
+def export_parquet(con, name: str, path: str | Path) -> None:
+    """Write table `name` to a parquet file (parent folders are created)."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    quoted = str(path).replace("'", "''")
+    con.execute(f"COPY {_check_name(name)} TO '{quoted}' (FORMAT parquet)")
+
+
 def write_table(con, name: str, df: pd.DataFrame) -> None:
     """Create or replace table `name` (schema.table) with the content of df."""
     _check_name(name)

@@ -384,8 +384,9 @@ You should expect from grafana the following dashboard
 
 ```
 Fakelake (YAML → parquet)  →  DuckDB warehouse  →  auto-clustering  →  DuckDB mart.customer_clusters
-segmentation/fakelake/*.yaml   raw → staging → mart        ↓ MLflow (params, metrics, all trials, model)
-                                                           ↓ statsd → Prometheus → Grafana (airflow_segmentation_*)
+segmentation/fakelake/*.yaml   raw → staging → mart  │     ↓ MLflow (params, metrics, all trials, model, Plotly report)
+                                                     │     ↓ statsd → Prometheus → Grafana (airflow_segmentation_*)
+                                                     └→ drift check (Evidently, own venv) vs reference snapshot
 ```
 
 ### D.1 Install
@@ -397,13 +398,19 @@ wget -O fakelake.tar.gz https://github.com/soma-smart/Fakelake/releases/download
 echo "5f252657f075c968ef5685694c4df80ba80ee0bc6a95356f220ae07805be6407  fakelake.tar.gz" | sha256sum -c -
 tar xzf fakelake.tar.gz && ./fakelake --version && cd ..
 ```
-* **DuckDB** in the airflow env: `pip install duckdb` (scikit-learn, pandas, pyarrow and mlflow are already there)
+* **DuckDB** in the airflow env: `pip install duckdb` (scikit-learn, pandas, pyarrow, plotly and mlflow are already there)
+* **Evidently** in its own venv: pip cannot fit it next to Airflow 2.9.3's pins (and it pulls ~40 packages). The DAG runs the drift task with that interpreter (`@task.external_python`); override its path with `EVIDENTLY_PYTHON`. ~1 GB.
+```shell
+# from the airflow env, so the Python version matches (external_python pickles the task's arguments)
+python -m venv .venv-evidently
+.venv-evidently/bin/pip install --no-cache-dir "evidently==0.7.*" pandas pyarrow
+```
 
 ### D.2 Data: one Fakelake config per customer segment
 
 Inside one Fakelake config, columns are independent uniform draws: there is no structure to cluster. So each segment (`premium`, `occasional`, `young_frequent`, `lapsed`) is its own config in `segmentation/fakelake/` with its own value ranges, and a constant `segment` column with the ground truth. It is never used as a feature, only to evaluate the clustering (adjusted Rand index).
 
-To simulate **drift**, change the ranges of one segment and rerun.
+To simulate **drift**, pass `--drift 0.3` (CLI) or `{"drift": 0.3}` (DAG conf): `annual_spend` and `orders_per_year` ranges are multiplied by 1.3 in every segment (see D.7).
 
 ### D.3 Warehouse layers (`lake/warehouse.duckdb`)
 
@@ -437,22 +444,42 @@ Lessons learnt while building it:
 ```shell
 python -m segmentation.pipeline                 # full run, logs to MLflow (experiment customer_segmentation)
 python -m segmentation.pipeline --rows 500 --no-mlflow
+python -m segmentation.pipeline --drift 0.3     # simulated drift
 ```
 or with Airflow: DAG `customer_segmentation` (`test_airflow/customer_segmentation.py`), `@daily`, one active run at a time (DuckDB has a single writer):
 ```shell
 airflow dags unpause customer_segmentation
 airflow dags trigger customer_segmentation
+airflow dags trigger customer_segmentation --conf '{"drift": 0.3}'
 ```
-The last task sends `segmentation.silhouette`, `segmentation.adjusted_rand_index`, `segmentation.n_clusters`... to statsd, visible in Prometheus as `airflow_segmentation_*`.
+```
+generate_data → load_raw → staging_and_quality → build_features ┬→ train_clustering ┬→ emit_metrics
+                                                                └→ detect_drift     ┴→ log_reports
+```
+`emit_metrics` sends `segmentation.silhouette`, `segmentation.adjusted_rand_index`, `segmentation.drift_share`... to statsd, visible in Prometheus as `airflow_segmentation_*` (per-feature drift: `airflow_segmentation_feature_drift{feature=...}`).
 
-MLflow: `mlflow ui` from the repo root, experiment *customer_segmentation*.
+MLflow: `mlflow ui` from the repo root, experiment *customer_segmentation*. Each run has both reports under *Artifacts → reports/*.
 
-### D.6 Tests
+### D.6 Reports
 
-`tests/segmentation/`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, and an end-to-end run on 400 rows per segment (requires the fakelake binary, `FAKELAKE_BIN` or `./fakelake-*/`). Run in CI by the `segmentation` job.
+| Report | Tool | Where | Content |
+| ------ | ---- | ----- | ------- |
+| `segmentation_report.html` | Plotly (`segmentation/report.py`) | `lake/reports/` + MLflow | customers in 2D (PCA) by cluster, cluster × true segment counts (what the ARI summarises), cluster profiles, feature distributions per cluster, score of every trial of the search |
+| `drift_report.html` | Evidently (`segmentation/drift.py`) | `lake/drift/` + MLflow | distribution of each feature, current vs reference, with its drift score |
 
-## Nice use case:
-simulate a model drift and see if monitoring triggers alerts
+Both are standalone HTML files (JS embedded), they open offline.
+
+### D.7 Drift detection and alert
+
+`build_features` exports `mart.customer_features` to `lake/drift/current.parquet`; the first export is also copied to `reference.parquet`, the baseline every later run is compared with. To re-baseline: `rm lake/drift/reference.parquet`.
+
+Per feature, Evidently computes the Wasserstein distance (normed by the reference std) between reference and current: a feature drifts above **0.1**; the dataset drifts when **≥ 50%** of the features drift. Prometheus alert `SegmentationDataDrift` (`monitoring/rules.yml`) fires on `airflow_segmentation_drift_share >= 0.5` and goes to Discord through Alertmanager; `SegmentationQualityLow` fires when the silhouette drops under 0.4.
+
+With `--drift 0.3`: spend 0.30, orders 0.34, age and recency 0 → drift share 0.5, alert fires. The clustering still finds the 4 segments (ARI 1.0): the drift moves all segments together, so it shows in the drift check, not in the clustering metrics.
+
+### D.8 Tests
+
+`tests/segmentation/`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection (skipped without `.venv-evidently`), and an end-to-end run on 400 rows per segment (requires the fakelake binary, `FAKELAKE_BIN` or `./fakelake-*/`). Run in CI by the `segmentation` job.
 
 #### TODO: in mlflow; remove pickle
 

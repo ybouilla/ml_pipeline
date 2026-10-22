@@ -1,5 +1,6 @@
 import hashlib
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 from sklearn.metrics import adjusted_rand_score
@@ -7,6 +8,7 @@ from sklearn.metrics import adjusted_rand_score
 from segmentation import warehouse
 from segmentation.autocluster import auto_cluster
 from segmentation.config import FEATURES, REPO_ROOT, default_mlflow_uri
+from segmentation.report import build_report
 
 EXPERIMENT = "customer_segmentation"
 
@@ -17,14 +19,16 @@ def data_fingerprint(df: pd.DataFrame) -> str:
 
 
 def run_segmentation(con, *, log_to_mlflow: bool = True, mlflow_uri: str | None = None,
-                     **search_kwargs) -> dict:
+                     report_path: Path | None = None, **search_kwargs) -> dict:
     """Cluster mart.customer_features, write mart.customer_clusters and
-    mart.cluster_profiles, log the search to MLflow. Returns the metrics."""
+    mart.cluster_profiles, log the search and the Plotly report to MLflow
+    (and to report_path if given). Returns the metrics."""
     data = con.execute(
         "SELECT f.*, s.segment FROM mart.customer_features f "
         "JOIN staging.customers s USING (customer_id) ORDER BY customer_id"
     ).df()
-    result = auto_cluster(data[FEATURES].to_numpy(), **search_kwargs)
+    X = data[FEATURES].to_numpy()
+    result = auto_cluster(X, **search_kwargs)
     best = result.best
 
     metrics = {
@@ -42,9 +46,16 @@ def run_segmentation(con, *, log_to_mlflow: bool = True, mlflow_uri: str | None 
     # plain Python numbers (not numpy): the dict goes to Airflow XCom as JSON
     metrics = {k: v if v is None or isinstance(v, int) else float(v) for k, v in metrics.items()}
 
+    report_html = build_report(data, result.labels, result.model.named_steps["scaler"].transform(X),
+                               result.trials_frame(), {**metrics, "algorithm": best.algorithm,
+                                                       "scaler": best.scaler})
+    if report_path is not None:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(report_html)
+
     run_id = None
     if log_to_mlflow:
-        run_id = _log_to_mlflow(result, metrics, data, mlflow_uri or default_mlflow_uri())
+        run_id = _log_to_mlflow(result, metrics, data, report_html, mlflow_uri or default_mlflow_uri())
 
     predictions = pd.DataFrame({
         "customer_id": data["customer_id"],
@@ -58,7 +69,19 @@ def run_segmentation(con, *, log_to_mlflow: bool = True, mlflow_uri: str | None 
     return {**metrics, "algorithm": best.algorithm, "scaler": best.scaler, "mlflow_run_id": run_id}
 
 
-def _log_to_mlflow(result, metrics, data, uri) -> str:
+def log_drift_to_mlflow(run_id: str, drift: dict, uri: str | None = None) -> None:
+    """Add the drift metrics (drift.compute_drift output) and the Evidently
+    report to an existing run."""
+    import mlflow
+
+    mlflow.set_tracking_uri(uri or default_mlflow_uri())
+    with mlflow.start_run(run_id=run_id):
+        mlflow.log_metrics({"drift_share": drift["drift_share"],
+                            **{f"drift.{col}": v for col, v in drift["columns"].items()}})
+        mlflow.log_artifact(drift["html_path"], artifact_path="reports")
+
+
+def _log_to_mlflow(result, metrics, data, report_html, uri) -> str:
     import mlflow  # imported lazily: not needed when MLflow logging is off (tests, CI)
     import mlflow.sklearn
 
@@ -76,5 +99,6 @@ def _log_to_mlflow(result, metrics, data, uri) -> str:
                            "data_fingerprint": data_fingerprint(data[["customer_id", *FEATURES]])})
         mlflow.log_metrics(metrics)
         mlflow.log_table(result.trials_frame(), artifact_file="trials.json")
+        mlflow.log_text(report_html, "reports/segmentation_report.html")
         mlflow.sklearn.log_model(result.model, name="model")
         return run.info.run_id

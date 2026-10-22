@@ -29,6 +29,22 @@ class Paths:
     def warehouse(self) -> Path:
         return self.lake_dir / "warehouse.duckdb"
 
+    @property
+    def drift_dir(self) -> Path:
+        """Feature snapshots compared by drift.py, and the Evidently report."""
+        return self.lake_dir / "drift"
+
+    @property
+    def drift_files(self) -> dict[str, str]:
+        """Arguments of drift.compute_drift (strings: they cross process boundaries)."""
+        return {"reference_path": str(self.drift_dir / "reference.parquet"),
+                "current_path": str(self.drift_dir / "current.parquet"),
+                "html_path": str(self.drift_dir / "drift_report.html")}
+
+    @property
+    def reports_dir(self) -> Path:
+        return self.lake_dir / "reports"
+
 
 def default_paths() -> Paths:
     return Paths(Path(os.environ.get("SEGMENTATION_LAKE_DIR", REPO_ROOT / "lake")))
@@ -45,6 +61,11 @@ def find_fakelake() -> str:
     if not found:
         raise FileNotFoundError("fakelake binary not found: set FAKELAKE_BIN or put it on PATH")
     return found
+
+
+def evidently_python() -> str:
+    """Python of the Evidently venv (it cannot share Airflow's environment)."""
+    return os.environ.get("EVIDENTLY_PYTHON", str(REPO_ROOT / ".venv-evidently" / "bin" / "python"))
 
 
 def default_mlflow_uri() -> str:

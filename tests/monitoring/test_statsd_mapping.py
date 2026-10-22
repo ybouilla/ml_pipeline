@@ -68,6 +68,8 @@ def metrics():
             "airflow.operator_successes_PythonOperator:1|c",
             "airflow.pool.open_slots.default_pool:128|g",
             "airflow.dag_processing.last_run.seconds_ago.minimal_airflow:3|g",
+            "airflow.segmentation.drift_share:0.5|g",
+            "airflow.segmentation.drift.annual_spend:0.42|g",
             "airflow.scheduler_heartbeat:1|c",
         ]
         with socket.create_connection(("127.0.0.1", statsd_port)) as s:
@@ -106,6 +108,7 @@ def has_series(body, name, **labels):
         ("airflow_operator_successes", {"operator": "PythonOperator"}),
         ("airflow_pool_open_slots", {"pool": "default_pool"}),
         ("airflow_dag_processing_last_run_seconds_ago", {"dag_file": "minimal_airflow"}),
+        ("airflow_segmentation_feature_drift", {"feature": "annual_spend"}),
     ],
 )
 def test_metric_is_mapped_to_labels(metrics, name, labels):
@@ -125,3 +128,5 @@ def test_job_id_is_dropped(metrics):
 
 def test_unmapped_metric_keeps_default_name(metrics):
     assert re.search(r"^airflow_scheduler_heartbeat 1$", metrics, re.M)
+    # the drift_share gauge must not be caught by the per-feature drift rule
+    assert re.search(r"^airflow_segmentation_drift_share 0\.5$", metrics, re.M)

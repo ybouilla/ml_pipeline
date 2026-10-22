@@ -121,6 +121,26 @@ tests:
         alertname: AirflowDagRunFailed
         exp_alerts: []
 
+  # A drifted run (share 0.5) after a normal one; the next run is back to normal.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_segmentation_drift_share{job="airflow-statsd"}'
+        values: '0x10 0.5x10 0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SegmentationDataDrift
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SegmentationDataDrift
+        exp_alerts:
+          - exp_labels: { severity: warning, job: airflow-statsd }
+            exp_annotations:
+              summary: "Customer features drifted: 50% of the features"
+              description: "See the Evidently report (lake/drift/drift_report.html or the MLflow run); per feature: airflow_segmentation_feature_drift."
+      - eval_time: 25m
+        alertname: SegmentationDataDrift
+        exp_alerts: []
+
   # Successful runs must not trigger the failure alerts.
   - interval: 15s
     input_series:

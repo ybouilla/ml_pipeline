@@ -12,6 +12,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+# Evidently's own venv (conflicts with Airflow's pins, see readme)
+.venv-evidently/
 
 # downloaded binaries and archives
 *.tar.gz

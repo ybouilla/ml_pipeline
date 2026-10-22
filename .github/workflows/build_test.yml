@@ -63,7 +63,13 @@ jobs:
           echo "FAKELAKE_BIN=$BIN/fakelake" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: uv pip install duckdb scikit-learn pandas pyarrow pyyaml pytest
+        run: uv pip install duckdb scikit-learn pandas pyarrow pyyaml plotly pytest
+
+      # same layout as locally: Evidently in its own venv (conflicts with Airflow's pins)
+      - name: Create the Evidently venv
+        run: |
+          uv venv .venv-evidently --python "$PYTHON_VERSION"
+          uv pip install --python .venv-evidently/bin/python "evidently==0.7.*" pandas pyarrow
 
       - name: Test segmentation (unit + end-to-end on small Fakelake data)
         run: pytest tests/segmentation -v
