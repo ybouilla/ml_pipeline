@@ -87,9 +87,13 @@ def _log_to_mlflow(result, metrics, data, report_html, uri) -> str:
 
     mlflow.set_tracking_uri(uri)
     if mlflow.get_experiment_by_name(EXPERIMENT) is None:
-        # explicit artifact location: the default (./mlruns) depends on the current
-        # directory, which is a temporary folder for Airflow tasks
-        mlflow.create_experiment(EXPERIMENT, artifact_location=(REPO_ROOT / "mlruns").as_uri())
+        if uri.startswith(("http://", "https://")):
+            # tracking server (docker compose): it stores the artifacts itself
+            mlflow.create_experiment(EXPERIMENT)
+        else:
+            # explicit artifact location: the default (./mlruns) depends on the current
+            # directory, which is a temporary folder for Airflow tasks
+            mlflow.create_experiment(EXPERIMENT, artifact_location=(REPO_ROOT / "mlruns").as_uri())
     mlflow.set_experiment(EXPERIMENT)
     with mlflow.start_run() as run:
         best = result.best

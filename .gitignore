@@ -1,5 +1,7 @@
 # secrets (Discord webhook, ...)
 monitoring/secrets/
+# docker compose overrides (passwords)
+.env
 
 # runtime data
 data/

@@ -156,3 +156,43 @@ jobs:
           uv pip install "apache-airflow[statsd,postgres]==${AIRFLOW_VERSION}" pytest --constraint "$CONSTRAINTS"
       - name: Test DAGs
         run: pytest tests/dags -v
+
+  docker:
+    name: Docker images and compose stack
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check docker-compose.yml
+        run: |
+          mkdir -p monitoring/secrets && touch monitoring/secrets/discord_webhook
+          docker compose config --quiet
+
+      - name: Build all images
+        run: docker compose build
+
+      - name: Start the stack and wait for every service
+        run: |
+          set -euo pipefail
+          docker compose up -d
+          # url -> service, polled for up to 3 min each
+          check() {
+            for _ in $(seq 36); do curl -fsS -o /dev/null "$1" && { echo "ok  $1"; return; }; sleep 5; done
+            echo "FAIL $1"; docker compose ps; docker compose logs --tail 50; exit 1
+          }
+          check http://localhost:8080/health          # Airflow webserver (after db migrate)
+          check http://localhost:5000/health          # MLflow
+          check http://localhost:9102/metrics         # statsd_exporter
+          check http://localhost:9090/-/ready         # Prometheus
+          check http://localhost:9093/-/ready         # Alertmanager
+          check http://localhost:3000/api/health      # Grafana
+          # the segmentation DAG imports without errors inside the image
+          docker compose exec -T airflow-scheduler airflow dags list-import-errors | tee /tmp/errors
+          ! grep -q customer_segmentation /tmp/errors
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v

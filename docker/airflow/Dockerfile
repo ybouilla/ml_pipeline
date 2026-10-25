@@ -1,0 +1,38 @@
+# Airflow (scheduler + webserver) with everything the segmentation DAG needs:
+# DuckDB, scikit-learn, MLflow client, Plotly, the Fakelake binary, and
+# Evidently in its own venv (it conflicts with Airflow's pins, see readme).
+#
+# Build context = repo root:  docker build -f docker/airflow/Dockerfile .
+FROM apache/airflow:2.9.3-python3.11
+
+ARG FAKELAKE_VERSION=1.7.2
+# Fakelake publishes no checksum file: same hash as in CI (.github/workflows/build_test.yml)
+ARG FAKELAKE_SHA256=5f252657f075c968ef5685694c4df80ba80ee0bc6a95356f220ae07805be6407
+
+USER root
+RUN curl -fsSL -o /tmp/fakelake.tar.gz \
+      "https://github.com/soma-smart/Fakelake/releases/download/v${FAKELAKE_VERSION}/fakelake-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${FAKELAKE_SHA256}  /tmp/fakelake.tar.gz" | sha256sum -c - \
+ && tar xzf /tmp/fakelake.tar.gz -C /usr/local/bin fakelake \
+ && rm /tmp/fakelake.tar.gz \
+ && mkdir -p /opt/ml_pipelines/lake \
+ && chown -R airflow:root /opt/ml_pipelines
+USER airflow
+
+# apache-airflow is repeated so pip keeps the installed version and its pins
+# (e.g. SQLAlchemy 1.4) while resolving the extra packages.
+COPY docker/airflow/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" -r /tmp/requirements.txt
+
+# Same Python as Airflow: @task.external_python pickles the task arguments.
+RUN python -m venv /home/airflow/.venv-evidently \
+ && /home/airflow/.venv-evidently/bin/pip install --no-cache-dir "evidently==0.7.23" pandas pyarrow
+
+COPY --chown=airflow:root segmentation /opt/ml_pipelines/segmentation
+COPY --chown=airflow:root test_airflow /opt/ml_pipelines/test_airflow
+
+ENV FAKELAKE_BIN=/usr/local/bin/fakelake \
+    EVIDENTLY_PYTHON=/home/airflow/.venv-evidently/bin/python \
+    SEGMENTATION_LAKE_DIR=/opt/ml_pipelines/lake \
+    AIRFLOW__CORE__DAGS_FOLDER=/opt/ml_pipelines/test_airflow \
+    AIRFLOW__CORE__LOAD_EXAMPLES=False
