@@ -130,8 +130,9 @@ tar xzf fakelake.tar.gz && ./fakelake --version && cd ..
 ```shell
 # from the airflow env, so the Python version matches (external_python pickles the task's arguments)
 python -m venv .venv-evidently
-.venv-evidently/bin/pip install --no-cache-dir "evidently==0.7.*" pandas pyarrow
+.venv-evidently/bin/pip install --no-cache-dir -r requirements-evidently.txt
 ```
+`requirements-evidently.txt` pins every package (`pip freeze` of a working venv): evidently 0.7.23 fails at import with pandas ≥ 3.1 (`ImportError: infer_dtype_from_object`). To upgrade, install the new versions in `.venv-evidently`, run `pytest tests/segmentation/test_drift.py`, then regenerate the file with `pip freeze`.
 * **PostgreSQL** (Airflow metadata DB)
 ```shell
 sudo apt update
@@ -217,7 +218,8 @@ Other DAGs in `test_airflow/`: `minimal_airflow.py` (`minimal_dag`, a hello-worl
 - PostgreSQL + `airflow scheduler`
 - statsd_exporter
 - Prometheus
-- Alertmanager (optional, for Discord alerts from Prometheus)
+- Alertmanager (optional, for Discord alerts from Prometheus and Loki)
+- Loki + Alloy (optional, for the logs in Grafana, see [10.3](#103-run-loki-and-alloy-locally))
 - Grafana
 
 or all of it at once with Docker (next section).
@@ -236,7 +238,9 @@ One image per service, in `docker/<service>/Dockerfile` (build context = repo ro
 | `statsd-exporter` | `docker/statsd-exporter` | [9102](http://localhost:9102/metrics) | `monitoring/statsd_mapping.yml` |
 | `prometheus` | `docker/prometheus` | [9090](http://localhost:9090) | `docker/prometheus/prometheus.yml` + `monitoring/rules.yml` |
 | `alertmanager` | `docker/alertmanager` | [9093](http://localhost:9093) | `monitoring/alertmanager.yml` |
-| `grafana` | `docker/grafana` | [3000](http://localhost:3000) | provisioning + dashboard from the repo |
+| `loki` | `docker/loki` | [3100](http://localhost:3100/ready) | Airflow logs + LogQL alert rules (see [10. Logging](#10-logging)) |
+| `alloy` | `docker/alloy` | [12345](http://localhost:12345) | reads the `airflow-logs` volume (read-only), pushes to Loki |
+| `grafana` | `docker/grafana` | [3000](http://localhost:3000) | provisioning (Prometheus + Loki) + dashboards from the repo |
 
 The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages of `docker/airflow/requirements.txt`, the Fakelake binary (checksum verified), the Evidently venv, and the `segmentation/` + `test_airflow/` code. Rebuild it after changing the code (`docker compose up -d --build`).
 
@@ -255,7 +259,7 @@ docker compose down                 # add -v to also delete the volumes (DB, lak
 Stop the locally started services first (same ports). Logins (Airflow `admin`/`admin`, Grafana `admin`/`admin`, Postgres password `airflow`) can be changed in a `.env` file next to `docker-compose.yml`: `AIRFLOW_USER`, `AIRFLOW_PASSWORD`, `GRAFANA_USER`, `GRAFANA_PASSWORD`, `POSTGRES_PASSWORD`, `AIRFLOW_SECRET_KEY`.
 
 Differences with the local setup:
-- configs pointing to `localhost` use the compose service names instead (`statsd-exporter`, `prometheus`, `alertmanager`, `mlflow`): `docker/prometheus/prometheus.yml` is a copy of the local one, the other files are patched at build time (`sed` in the Dockerfiles)
+- configs pointing to `localhost` use the compose service names instead (`statsd-exporter`, `prometheus`, `alertmanager`, `mlflow`, `loki`): `docker/prometheus/prometheus.yml` is a copy of the local one, the other files are patched at build time (`sed` in the Dockerfiles)
 - MLflow runs through its tracking server (`MLFLOW_TRACKING_URI=http://mlflow:5000`), which stores the artifacts itself
 - the lake (`lake/`: parquet, DuckDB, reports) is the `lake` volume: `docker compose cp airflow-scheduler:/opt/ml_pipelines/lake/reports .` to get the reports out, or open them in MLflow
 
@@ -497,12 +501,87 @@ then in Grafana: Alerting → Alert rules (folder *Airflow*) and Alerting → Co
 | `StatsdExporterDown` | stop statsd_exporter | ~1-2 min |
 | `AirflowDagImportErrors` | add a file with a syntax error to the DAG folder | ~6 min |
 | `SegmentationDataDrift` | `airflow dags trigger customer_segmentation --conf '{"drift": 0.3}'` | at the end of the run |
+| `SegmentationDataQualityFailed` (Loki) | make a quality check fail, e.g. set `"age": (18, 50)` in `RANGES` of `segmentation/quality.py`, then trigger `customer_segmentation` | ~1-2 min after the failure |
 
 Restore the scheduler/exporter/DAG file afterwards (for the drift, trigger a normal run): a "resolved" message follows.
 
 # 10. Logging
 
-Airflow logs are in `$AIRFLOW_HOME/logs/` (scheduler logs in `$AIRFLOW_HOME/logs/scheduler`).
+### 10.1 Where Airflow writes its logs
+
+| Where | What | How |
+| ----- | ---- | --- |
+| Airflow UI ([8080](http://localhost:8080)) | log of each task attempt | DAG → Grid → click a task → **Logs** |
+| `$AIRFLOW_HOME/logs/dag_id=<d>/run_id=<r>/task_id=<t>/attempt=<n>.log` | task logs, one file per attempt | `tail -F $AIRFLOW_HOME/logs/dag_id=*/run_id=*/task_id=*/attempt=*.log` |
+| `$AIRFLOW_HOME/logs/scheduler/<date>/<dag file>.log`, `logs/dag_processor_manager/` | DAG file parsing (import errors) | |
+| terminal / `docker compose logs -f airflow-scheduler` | scheduler process output | |
+
+### 10.2 Logs in Grafana: Alloy → Loki
+
+```
+Airflow log files ──▶ Grafana Alloy :12345 ──▶ Loki :3100 ──▶ Grafana (Explore, "Airflow logs" dashboard)
+                     (labels from the path)        └──▶ LogQL alert rules ──▶ Alertmanager ──▶ Discord
+```
+
+| File | Role |
+| ---- | ---- |
+| `monitoring/alloy/config.alloy` | which files to read, labels, Airflow line parsing |
+| `monitoring/loki/loki.yml` | Loki single binary, filesystem storage, 30-day retention, ruler → Alertmanager |
+| `monitoring/loki/rules/fake/airflow_logs.yml` | LogQL alert rules (`fake` = Loki's tenant when auth is disabled) |
+| `monitoring/grafana/provisioning/datasources/loki.yml` | Loki datasource (uid `loki-airflow`) |
+| `grafana_dashboards/airflow_logs.json` | dashboard: ERROR/WARNING lines per task, data quality failures, searchable task logs, DAG parsing errors |
+
+What Alloy does with each line:
+- labels: `job` (`airflow-tasks` / `airflow-dag-processing`), `dag_id`, `task_id`, `level` (`INFO`, `WARNING`, `ERROR`), `dag_file` for parsing logs
+- `run_id` and `attempt` are **structured metadata**, not labels: they change at every run, and one label value per run would create one Loki stream per run
+- a traceback is kept in the same entry as the `ERROR` line that logged it (multiline stage)
+- the timestamp is the one written by Airflow, not the reading time. Lines older than 30 days (the retention) are rejected by Loki: expect `timestamp too old` errors in Loki's output on the first start, when Alloy reads old files
+
+Example queries (Grafana → Explore → *Loki (airflow logs)*):
+
+| What | LogQL |
+| ---- | ----- |
+| errors of the segmentation DAG | `{job="airflow-tasks", dag_id="customer_segmentation", level="ERROR"}` |
+| one run | `{job="airflow-tasks", dag_id="customer_segmentation"} \| run_id="scheduled__2026-10-24T00:00:00+00:00"` |
+| search a text | `{job="airflow-tasks"} \|= "DataQualityError"` |
+| ERROR lines per task over time | `sum by (dag_id, task_id) (count_over_time({job="airflow-tasks", level="ERROR"}[1h]))` |
+| DAG import problems | `{job="airflow-dag-processing", level=~"ERROR\|WARNING"}` |
+
+**Log alerts** (Loki ruler, sent to the same Alertmanager as Prometheus' alerts):
+
+| Alert | Fires when |
+| ----- | ---------- |
+| `SegmentationDataQualityFailed` | a task logged a `DataQualityError` (`segmentation/quality.py`) in the last 15 min |
+| `AirflowTaskErrorLogs` | a task logged `ERROR` lines in the last 15 min (severity `info`: Alertmanager UI only, not Discord, since `AirflowTaskFailed` already covers failures) |
+
+### 10.3 Run Loki and Alloy locally
+
+Install (Linux binaries, checksums verified):
+```shell
+for x in "loki 3.7.8" "alloy 1.20.1"; do set -- $x
+  mkdir -p $1-$2 && (cd $1-$2 \
+    && wget -q https://github.com/grafana/$1/releases/download/v$2/$1-linux-amd64.zip \
+    && wget -q https://github.com/grafana/$1/releases/download/v$2/SHA256SUMS \
+    && grep " $1-linux-amd64.zip\$" SHA256SUMS | sha256sum -c - \
+    && unzip -q $1-linux-amd64.zip && rm $1-linux-amd64.zip)
+done
+```
+(~730 MB unzipped, Alloy alone ~570 MB.)
+
+Run Loki (terminal #6), then Alloy (terminal #7):
+```shell
+LOKI_DATA_DIR=./loki_data LOKI_RULES_DIR=monitoring/loki/rules ALERTMANAGER_URL=http://localhost:9093 \
+  ./loki-3.7.8/loki-linux-amd64 -config.file=monitoring/loki/loki.yml -config.expand-env=true
+```
+```shell
+AIRFLOW_LOGS=$AIRFLOW_HOME/logs ./alloy-1.20.1/alloy-linux-amd64 run monitoring/alloy/config.alloy --storage.path=alloy_data
+```
+Check: Loki [http://localhost:3100/ready](http://localhost:3100/ready), loaded alert rules [/prometheus/api/v1/rules](http://localhost:3100/prometheus/api/v1/rules); Alloy UI (pipeline graph, files being read) [http://localhost:12345](http://localhost:12345). Validate the configs:
+```shell
+./loki-3.7.8/loki-linux-amd64 -config.file=monitoring/loki/loki.yml -config.expand-env=true -verify-config
+./alloy-1.20.1/alloy-linux-amd64 fmt monitoring/alloy/config.alloy > /dev/null
+```
+Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-alerting)) to get the Loki datasource; import `grafana_dashboards/airflow_logs.json` (Dashboards → New → Import). With Docker compose, both are provisioned automatically.
 
 # 11. Tests and CI
 
@@ -513,7 +592,7 @@ Airflow logs are in `$AIRFLOW_HOME/logs/` (scheduler logs in `$AIRFLOW_HOME/logs
 | `segmentation` | downloads Fakelake, builds the Evidently venv, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, and an end-to-end run on 400 rows per segment |
 | `monitoring` | `promtool check config` (+ rules), `promtool test rules monitoring/tests/rules_test.yml` (alert unit tests), `amtool check-config`, statsd mapping `--check-config`, then `pytest tests/monitoring`: YAML/JSON validity, no Discord webhook committed, Grafana rules reference the provisioned datasource, and a live statsd_exporter test that checks Airflow metrics get the right labels |
 | `dags` | installs Airflow 2.9.3 with its constraints, then `pytest tests/dags`: no import errors, DAG structure and schedules, task callables (`failing_dag` must fail, without retries) |
-| `docker` | `docker compose config`, builds every image, starts the stack, checks each service's health endpoint and that the DAGs import inside the Airflow image |
+| `docker` | `docker compose config`, builds every image, starts the stack, checks each service's health endpoint, that Loki loaded its alert rules, and that the DAGs import inside the Airflow image |
 
 Run locally (from the repo root, in the airflow env, with `pip install pytest`):
 ```shell
@@ -533,10 +612,6 @@ sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini
 # 13. TODO
 
 * MLflow: stop saving the model with pickle.
-* Display logs in Grafana:
-```
-Airflow Workers/Scheduler → Log files → Promtail → Loki → Grafana
-```
 * Build a lightweight AI agent:
 
 | Component    | Choice                       |

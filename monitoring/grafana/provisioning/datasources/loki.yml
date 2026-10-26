@@ -1,0 +1,12 @@
+# Loki datasource (Airflow logs, pushed by Alloy) with a fixed uid, used by
+# the "Airflow logs" dashboard (grafana_dashboards/airflow_logs.json).
+apiVersion: 1
+
+datasources:
+  - name: Loki (airflow logs)
+    uid: loki-airflow
+    type: loki
+    access: proxy
+    url: http://localhost:3100
+    jsonData:
+      maxLines: 1000

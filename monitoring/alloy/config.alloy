@@ -1,0 +1,106 @@
+// Grafana Alloy: reads Airflow's log files and pushes them to Loki.
+//   AIRFLOW_LOGS  Airflow's base_log_folder (local: $AIRFLOW_HOME/logs, docker: /opt/airflow/logs)
+//   LOKI_URL      push endpoint (default: local Loki)
+// Run: ./alloy-1.20.1/alloy-linux-amd64 run monitoring/alloy/config.alloy --storage.path=alloy_data
+// UI (pipeline graph, read positions): http://localhost:12345
+
+// ---------- Task logs: dag_id=<d>/run_id=<r>/task_id=<t>/[map_index=<i>/]attempt=<n>.log ----------
+local.file_match "airflow_tasks" {
+  path_targets = [{
+    __path__ = env("AIRFLOW_LOGS") + "/dag_id=*/run_id=*/task_id=*/**/attempt=*.log",
+    job      = "airflow-tasks",
+  }]
+}
+
+// dag_id and task_id become labels (few values). run_id and attempt change at
+// every run: they are kept as structured metadata, to avoid one stream per run.
+discovery.relabel "airflow_tasks" {
+  targets = local.file_match.airflow_tasks.targets
+
+  rule {
+    source_labels = ["__path__"]
+    regex         = ".*/dag_id=([^/]+)/run_id=[^/]+/task_id=([^/]+)/.*"
+    target_label  = "dag_id"
+    replacement   = "$1"
+  }
+  rule {
+    source_labels = ["__path__"]
+    regex         = ".*/dag_id=([^/]+)/run_id=[^/]+/task_id=([^/]+)/.*"
+    target_label  = "task_id"
+    replacement   = "$2"
+  }
+}
+
+loki.source.file "airflow_tasks" {
+  targets    = discovery.relabel.airflow_tasks.output
+  forward_to = [loki.process.airflow_tasks.receiver]
+}
+
+loki.process "airflow_tasks" {
+  stage.regex {
+    source     = "filename"
+    expression = "/run_id=(?P<run_id>[^/]+)/.*attempt=(?P<attempt>[0-9]+)\\.log$"
+  }
+  stage.structured_metadata {
+    values = { run_id = "", attempt = "" }
+  }
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.process.airflow_format.receiver]
+}
+
+// ---------- DAG processing logs: scheduler/<date>/<dag file>.log + dag_processor_manager ----------
+local.file_match "airflow_dag_processing" {
+  path_targets = [
+    { __path__ = env("AIRFLOW_LOGS") + "/scheduler/*/*.log", job = "airflow-dag-processing" },
+    { __path__ = env("AIRFLOW_LOGS") + "/dag_processor_manager/*.log", job = "airflow-dag-processing" },
+  ]
+}
+
+loki.source.file "airflow_dag_processing" {
+  targets    = local.file_match.airflow_dag_processing.targets
+  forward_to = [loki.process.airflow_dag_processing.receiver]
+}
+
+loki.process "airflow_dag_processing" {
+  // scheduler/2026-10-25/customer_segmentation.py.log -> dag_file="customer_segmentation.py"
+  stage.regex {
+    source     = "filename"
+    expression = "/(?P<dag_file>[^/]+?)(\\.log)?$"
+  }
+  stage.labels {
+    values = { dag_file = "" }
+  }
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.process.airflow_format.receiver]
+}
+
+// ---------- Common: Airflow line format "[<time>] {<file>:<line>} <LEVEL> - <message>" ----------
+loki.process "airflow_format" {
+  // a traceback continues the line that logged it: keep them in one entry
+  stage.multiline {
+    firstline     = "^\\[\\d{4}-\\d{2}-\\d{2}T"
+    max_wait_time = "3s"
+  }
+  stage.regex {
+    expression = "^\\[(?P<time>[^\\]]+)\\] (\\[SOURCE:[A-Z_]+\\] )?\\{[^}]+\\} (?P<level>[A-Z]+) - "
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  // 2026-10-25T23:33:49.701+0100
+  stage.timestamp {
+    source = "time"
+    format = "2006-01-02T15:04:05.000-0700"
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = coalesce(env("LOKI_URL"), "http://localhost:3100/loki/api/v1/push")
+  }
+}

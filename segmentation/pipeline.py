@@ -56,7 +56,10 @@ def step_drift(paths: Paths, python: str | None = None) -> dict:
     code = ("import json, sys; from segmentation.drift import compute_drift; "
             "print(json.dumps(compute_drift(**json.loads(sys.argv[1]))))")
     result = subprocess.run([python or evidently_python(), "-c", code, json.dumps(paths.drift_files)],
-                            cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+                            cwd=REPO_ROOT, capture_output=True, text=True)
+    if result.returncode != 0:
+        # the venv's traceback (e.g. an ImportError after a dependency upgrade)
+        raise RuntimeError(f"drift check failed in the Evidently venv:\n{result.stderr.strip()}")
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 

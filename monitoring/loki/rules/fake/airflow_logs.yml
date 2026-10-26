@@ -1,0 +1,29 @@
+# LogQL alert rules, evaluated by Loki's ruler and sent to Alertmanager (-> Discord).
+# Directory name `fake` = Loki's tenant id when auth is disabled.
+# Labels come from monitoring/alloy/config.alloy: job, dag_id, task_id, level.
+groups:
+  - name: airflow-logs
+    rules:
+      - alert: SegmentationDataQualityFailed
+        # raised by segmentation/quality.py; the message lists the problems
+        expr: |
+          sum by (dag_id, task_id) (
+            count_over_time({job="airflow-tasks"} |= "DataQualityError" [15m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Data quality checks failed in {{ $labels.dag_id }}.{{ $labels.task_id }}"
+          description: 'Details in Grafana > Explore > Loki: {job="airflow-tasks", dag_id="{{ $labels.dag_id }}"} |= "DataQualityError"'
+
+      - alert: AirflowTaskErrorLogs
+        # ERROR lines, also in tasks that succeeded after a retry. Info: visible in
+        # the Alertmanager UI but not sent to Discord (AirflowTaskFailed covers failures).
+        expr: |
+          sum by (dag_id, task_id) (
+            count_over_time({job="airflow-tasks", level="ERROR"} [15m])
+          ) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} ERROR log line(s) in {{ $labels.dag_id }}.{{ $labels.task_id }} in the last 15 minutes"

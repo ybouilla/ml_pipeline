@@ -59,7 +59,8 @@ def test_alertmanager_reads_webhook_from_file():
 
 def test_grafana_rules_use_provisioned_datasource():
     datasource_uids = {
-        ds["uid"] for ds in load_yaml(PROVISIONING / "datasources" / "prometheus.yml")["datasources"]
+        ds["uid"] for f in (PROVISIONING / "datasources").glob("*.yml")
+        for ds in load_yaml(f)["datasources"]
     }
     rules = load_yaml(PROVISIONING / "alerting" / "rules.yml")
 
@@ -75,6 +76,36 @@ def test_grafana_rules_have_no_dollar_templates():
     text = (PROVISIONING / "alerting" / "rules.yml").read_text()
     code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
     assert "$" not in code
+
+
+def _loki_rules():
+    return [rule for f in sorted((MONITORING / "loki" / "rules").rglob("*.yml"))
+            for group in load_yaml(f)["groups"] for rule in group["rules"]]
+
+
+def test_loki_rules_are_in_the_tenant_folder():
+    # with auth disabled Loki's tenant is "fake": the ruler only reads rules/fake/
+    files = sorted((MONITORING / "loki" / "rules").rglob("*.yml"))
+    assert files and all(f.parent.name == "fake" for f in files)
+
+
+def test_loki_rules_only_use_labels_created_by_alloy():
+    alloy = (MONITORING / "alloy" / "config.alloy").read_text()
+    created = set(re.findall(r'target_label\s*=\s*"(\w+)"', alloy)) \
+        | set(re.findall(r"(\w+)\s*=\s*\"airflow-[\w-]+\"", alloy)) \
+        | {"level"}   # stage.labels on the Airflow line format
+    for rule in _loki_rules():
+        selectors = re.findall(r"\{([^}]*)\}", rule["expr"])
+        used = {m for s in selectors for m in re.findall(r"(\w+)\s*=~?", s)}
+        assert used <= created, (rule["alert"], used - created)
+        assert rule["labels"]["severity"] in {"critical", "warning", "info"}
+
+
+def test_logs_dashboard_uses_provisioned_loki():
+    loki_uids = {ds["uid"] for ds in load_yaml(PROVISIONING / "datasources" / "loki.yml")["datasources"]}
+    dashboard = json.loads((ROOT / "grafana_dashboards" / "airflow_logs.json").read_text())
+    used = {t["datasource"]["uid"] for p in dashboard["panels"] for t in p["targets"]}
+    assert used == loki_uids
 
 
 def test_grafana_policy_receiver_exists():

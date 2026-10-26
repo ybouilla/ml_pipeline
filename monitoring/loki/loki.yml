@@ -1,0 +1,59 @@
+# Loki (single binary, filesystem storage): stores the Airflow logs sent by Alloy.
+# Paths and the Alertmanager URL come from env vars (run Loki with -config.expand-env=true):
+#   local:  LOKI_DATA_DIR=./loki_data LOKI_RULES_DIR=monitoring/loki/rules ALERTMANAGER_URL=http://localhost:9093
+#   docker: defaults below
+# Validate: ./loki-3.7.8/loki -config.file=monitoring/loki/loki.yml -config.expand-env=true -verify-config
+auth_enabled: false     # single tenant, called "fake" by Loki (see rules/fake/)
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: ${LOKI_DATA_DIR:-/loki}
+  storage:
+    filesystem:
+      chunks_directory: ${LOKI_DATA_DIR:-/loki}/chunks
+      rules_directory: ${LOKI_DATA_DIR:-/loki}/rules-tmp
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  retention_period: 30d
+  # old log files are read when Alloy starts: accept up to the retention
+  reject_old_samples: true
+  reject_old_samples_max_age: 30d
+  allow_structured_metadata: true    # run_id / attempt are kept as metadata, not labels
+
+compactor:
+  working_directory: ${LOKI_DATA_DIR:-/loki}/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+# LogQL alert rules (rules/<tenant>/*.yml), sent to the same Alertmanager as Prometheus'.
+ruler:
+  storage:
+    type: local
+    local:
+      directory: ${LOKI_RULES_DIR:-/etc/loki/rules}
+  rule_path: ${LOKI_DATA_DIR:-/loki}/rules-tmp
+  alertmanager_url: ${ALERTMANAGER_URL:-http://alertmanager:9093}
+  enable_api: true
+  evaluation_interval: 1m
+
+analytics:
+  reporting_enabled: false
