@@ -22,6 +22,10 @@ alertmanager-*
 statsd_exporter-*
 fakelake-*
 prometheus-*
+loki-*
+alloy-*
+loki_data
+alloy_data
 
 # secrets are mounted at runtime, never baked into an image
 monitoring/secrets

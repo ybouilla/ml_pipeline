@@ -25,8 +25,10 @@ COPY docker/airflow/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" -r /tmp/requirements.txt
 
 # Same Python as Airflow: @task.external_python pickles the task arguments.
+# Exact pins: evidently 0.7.23 breaks with pandas >= 3.1 (see requirements-evidently.txt).
+COPY requirements-evidently.txt /tmp/requirements-evidently.txt
 RUN python -m venv /home/airflow/.venv-evidently \
- && /home/airflow/.venv-evidently/bin/pip install --no-cache-dir "evidently==0.7.23" pandas pyarrow
+ && /home/airflow/.venv-evidently/bin/pip install --no-cache-dir -r /tmp/requirements-evidently.txt
 
 COPY --chown=airflow:root segmentation /opt/ml_pipelines/segmentation
 COPY --chown=airflow:root test_airflow /opt/ml_pipelines/test_airflow

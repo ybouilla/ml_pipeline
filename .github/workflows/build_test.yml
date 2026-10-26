@@ -69,7 +69,7 @@ jobs:
       - name: Create the Evidently venv
         run: |
           uv venv .venv-evidently --python "$PYTHON_VERSION"
-          uv pip install --python .venv-evidently/bin/python "evidently==0.7.*" pandas pyarrow
+          uv pip install --python .venv-evidently/bin/python -r requirements-evidently.txt
 
       - name: Test segmentation (unit + end-to-end on small Fakelake data)
         run: pytest tests/segmentation -v
@@ -189,6 +189,10 @@ jobs:
           check http://localhost:9090/-/ready         # Prometheus
           check http://localhost:9093/-/ready         # Alertmanager
           check http://localhost:3000/api/health      # Grafana
+          check http://localhost:3100/ready           # Loki
+          check http://localhost:12345/-/ready        # Alloy
+          # Loki loaded the LogQL alert rules
+          curl -fsS http://localhost:3100/prometheus/api/v1/rules | grep -q SegmentationDataQualityFailed
           # the segmentation DAG imports without errors inside the image
           docker compose exec -T airflow-scheduler airflow dags list-import-errors | tee /tmp/errors
           ! grep -q customer_segmentation /tmp/errors

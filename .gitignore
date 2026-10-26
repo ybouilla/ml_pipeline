@@ -23,5 +23,10 @@ __pycache__/
 alertmanager-*/
 statsd_exporter-*/
 fakelake-*/
+loki-*/
+alloy-*/
+# Loki / Alloy runtime data (local runs)
+loki_data/
+alloy_data/
 prometheus-*/*
 !prometheus-*/prometheus.yml

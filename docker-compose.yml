@@ -1,5 +1,5 @@
 # Full stack: Airflow (+ segmentation pipeline), MLflow, statsd_exporter,
-# Prometheus, Alertmanager, Grafana. See readme, section "Docker".
+# Prometheus, Alertmanager, Loki + Alloy (logs), Grafana. See readme, section "Docker".
 #
 #   mkdir -p monitoring/secrets && touch monitoring/secrets/discord_webhook   # once (URL optional)
 #   docker compose up -d --build
@@ -129,6 +129,33 @@ services:
       - discord_webhook
     restart: unless-stopped
 
+  loki:
+    build:
+      context: .
+      dockerfile: docker/loki/Dockerfile
+    image: ml-pipelines/loki:3.7.8
+    ports:
+      - "3100:3100"
+    volumes:
+      - loki-data:/loki
+    depends_on:
+      - alertmanager     # receives the LogQL alerts (monitoring/loki/rules/)
+    restart: unless-stopped
+
+  alloy:
+    build:
+      context: .
+      dockerfile: docker/alloy/Dockerfile
+    image: ml-pipelines/alloy:1.20.1
+    ports:
+      - "12345:12345"
+    volumes:
+      - airflow-logs:/opt/airflow/logs:ro   # written by the Airflow containers
+      - alloy-data:/var/lib/alloy/data      # read positions: no re-sending after a restart
+    depends_on:
+      - loki
+    restart: unless-stopped
+
   grafana:
     build:
       context: .
@@ -145,6 +172,7 @@ services:
       - discord_webhook
     depends_on:
       - prometheus
+      - loki
     restart: unless-stopped
 
 secrets:
@@ -159,3 +187,5 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  loki-data:
+  alloy-data:
