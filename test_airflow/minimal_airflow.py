@@ -8,7 +8,7 @@ def say_hello():
 dag = DAG(
     dag_id="minimal_dag",
     start_date=datetime(2024, 1, 1),
-    schedule="@daily",   # 👈 use schedule (not schedule_interval)
+    schedule="@daily",  
     catchup=False,
 )
 

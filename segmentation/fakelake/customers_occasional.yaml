@@ -1,0 +1,33 @@
+# Segment "occasional": low spend, very few orders, long time since last order.
+columns:
+  - name: customer_id
+    provider: Increment.integer
+    start: 200000
+  - name: segment
+    provider: Constant.string
+    data: occasional
+  - name: email
+    provider: Person.email
+  - name: annual_spend
+    provider: Random.Number.f64
+    min: 50.0
+    max: 900.0
+  - name: orders_per_year
+    provider: Random.Number.i32
+    min: 1
+    max: 6
+  - name: age
+    provider: Random.Number.i32
+    min: 25
+    max: 71
+    presence: 0.98
+  - name: days_since_last_order
+    provider: Random.Number.i32
+    min: 60
+    max: 181
+
+info:
+  output_name: customers_occasional
+  output_format: parquet
+  rows: 5_000
+  seed: 2

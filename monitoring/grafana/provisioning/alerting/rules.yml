@@ -1,0 +1,94 @@
+# Grafana-managed alert rules (evaluated by Grafana, sent via contact_points.yml).
+# They mirror the main Prometheus rules in monitoring/rules.yml, so with both
+# systems running you get one Discord message from each ([Grafana] / [Alertmanager]).
+#
+# Note: provisioning files expand environment variables, so do not use `$`
+# in annotations; use {{ index .Labels "x" }} instead of {{ $labels.x }}.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: airflow
+    folder: Airflow
+    interval: 1m
+    rules:
+      - uid: airflow-scheduler-down
+        title: AirflowSchedulerDown
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus-airflow
+            model:
+              refId: A
+              expr: rate(airflow_scheduler_heartbeat[5m])
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [0.01] }
+        noDataState: Alerting   # no heartbeat metric at all = scheduler down too
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Airflow scheduler is not heartbeating
+
+      - uid: airflow-task-failed
+        title: AirflowTaskFailed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus-airflow
+            model:
+              refId: A
+              expr: sum by (dag_id, task_id) (increase(airflow_ti_finish{state="failed"}[15m]))
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK         # no failed series yet = nothing failed
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Task {{ index .Labels "dag_id" }}.{{ index .Labels "task_id" }} failed in the last 15 minutes'
+
+      - uid: airflow-dag-import-errors
+        title: AirflowDagImportErrors
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus-airflow
+            model:
+              refId: A
+              expr: airflow_dag_processing_import_errors
+              instant: true
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: DAG files fail to import (check airflow dags list-import-errors)

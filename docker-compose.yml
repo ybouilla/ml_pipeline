@@ -1,0 +1,191 @@
+# Full stack: Airflow (+ segmentation pipeline), MLflow, statsd_exporter,
+# Prometheus, Alertmanager, Loki + Alloy (logs), Grafana. See readme, section "Docker".
+#
+#   mkdir -p monitoring/secrets && touch monitoring/secrets/discord_webhook   # once (URL optional)
+#   docker compose up -d --build
+#
+# Stop the locally started services first: the ports are the same.
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+  image: ml-pipelines/airflow:2.9.3
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${POSTGRES_PASSWORD:-airflow}@postgres/airflow
+    # shared by webserver and scheduler (the webserver fetches task logs from the scheduler)
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-change-me}
+    AIRFLOW__METRICS__STATSD_ON: "True"
+    AIRFLOW__METRICS__STATSD_HOST: statsd-exporter
+    AIRFLOW__METRICS__STATSD_PORT: "8125"
+    AIRFLOW__METRICS__STATSD_PREFIX: airflow
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+  volumes:
+    - lake:/opt/ml_pipelines/lake          # Fakelake parquet + DuckDB warehouse + reports
+    - airflow-logs:/opt/airflow/logs
+  depends_on: &airflow-depends
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16.4
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # one-shot: migrate the metadata DB and create the UI user, then exit
+  airflow-init:
+    <<: *airflow-common
+    command: version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-admin}
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      retries: 5
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_started
+      statsd-exporter:
+        condition: service_started
+    restart: unless-stopped
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: docker/mlflow/Dockerfile
+    image: ml-pipelines/mlflow:3.11.1
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    restart: unless-stopped
+
+  statsd-exporter:
+    build:
+      context: .
+      dockerfile: docker/statsd-exporter/Dockerfile
+    image: ml-pipelines/statsd-exporter:0.29.0
+    ports:
+      - "9102:9102"
+    restart: unless-stopped
+
+  prometheus:
+    build:
+      context: .
+      dockerfile: docker/prometheus/Dockerfile
+    image: ml-pipelines/prometheus:3.12.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - prometheus-data:/prometheus
+    depends_on:
+      - statsd-exporter
+      - alertmanager
+    restart: unless-stopped
+
+  alertmanager:
+    build:
+      context: .
+      dockerfile: docker/alertmanager/Dockerfile
+    image: ml-pipelines/alertmanager:0.34.1
+    ports:
+      - "9093:9093"
+    volumes:
+      - alertmanager-data:/alertmanager
+    secrets:
+      - discord_webhook
+    restart: unless-stopped
+
+  loki:
+    build:
+      context: .
+      dockerfile: docker/loki/Dockerfile
+    image: ml-pipelines/loki:3.7.8
+    ports:
+      - "3100:3100"
+    volumes:
+      - loki-data:/loki
+    depends_on:
+      - alertmanager     # receives the LogQL alerts (monitoring/loki/rules/)
+    restart: unless-stopped
+
+  alloy:
+    build:
+      context: .
+      dockerfile: docker/alloy/Dockerfile
+    image: ml-pipelines/alloy:1.20.1
+    ports:
+      - "12345:12345"
+    volumes:
+      - airflow-logs:/opt/airflow/logs:ro   # written by the Airflow containers
+      - alloy-data:/var/lib/alloy/data      # read positions: no re-sending after a restart
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  grafana:
+    build:
+      context: .
+      dockerfile: docker/grafana/Dockerfile
+    image: ml-pipelines/grafana:13.0.2
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+    secrets:
+      - discord_webhook
+    depends_on:
+      - prometheus
+      - loki
+    restart: unless-stopped
+
+secrets:
+  discord_webhook:
+    file: ./monitoring/secrets/discord_webhook   # gitignored
+
+volumes:
+  postgres-data:
+  lake:
+  airflow-logs:
+  mlflow-data:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  loki-data:
+  alloy-data:

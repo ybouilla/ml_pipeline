@@ -1,0 +1,8 @@
+# Segmentation DAG dependencies, installed next to Airflow 2.9.3.
+# Same versions as the local airflow_env, where they are known to work together.
+duckdb==1.5.6
+scikit-learn==1.8.0
+mlflow==3.11.1
+plotly==5.24.1
+pyarrow
+pyyaml

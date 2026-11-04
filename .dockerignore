@@ -1,0 +1,33 @@
+# Keep the build context small: the images only need segmentation/,
+# test_airflow/, monitoring/, grafana_dashboards/ and docker/.
+.git
+.github
+**/__pycache__
+*.pyc
+.pytest_cache
+
+# environments and runtime data (~1 GB for the Evidently venv alone)
+.venv
+.venv-evidently
+lake
+mlruns
+mlflow.db
+data
+alertmanager_data
+
+# downloaded binaries and archives
+*.tar.gz
+*sha256sums.txt
+alertmanager-*
+statsd_exporter-*
+fakelake-*
+prometheus-*
+loki-*
+alloy-*
+loki_data
+alloy_data
+
+# secrets are mounted at runtime, never baked into an image
+monitoring/secrets
+
+imgs

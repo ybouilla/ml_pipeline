@@ -1,0 +1,154 @@
+# Unit tests for monitoring/rules.yml.
+# Run: ./prometheus-3.12.0.linux-amd64/promtool test rules monitoring/tests/rules_test.yml
+rule_files:
+  - ../rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # Scheduler heartbeats every 5s (0.2/s) for 5 min, then stops.
+  - interval: 15s
+    input_series:
+      - series: 'airflow_scheduler_heartbeat{job="airflow-statsd"}'
+        values: '0+3x20 60x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AirflowSchedulerDown
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: AirflowSchedulerDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: airflow-statsd }
+            exp_annotations:
+              summary: "Airflow scheduler is not heartbeating"
+
+  # No heartbeat metric at all (scheduler never started).
+  - interval: 15s
+    input_series:
+      - series: 'up{job="airflow-statsd", instance="localhost:9102"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AirflowSchedulerDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Airflow scheduler is not heartbeating"
+
+  # Exporter goes down after ~2m45s.
+  - interval: 15s
+    input_series:
+      - series: 'up{job="airflow-statsd", instance="localhost:9102"}'
+        values: '1x10 0x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: StatsdExporterDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StatsdExporterDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: airflow-statsd, instance: "localhost:9102" }
+            exp_annotations:
+              summary: "statsd_exporter is not reachable"
+              description: "Prometheus cannot scrape localhost:9102; no Airflow metrics are being collected."
+
+  # Import error appears after ~2m45s; must last 5m before firing.
+  - interval: 15s
+    input_series:
+      - series: 'airflow_dag_processing_import_errors{job="airflow-statsd"}'
+        values: '0x10 1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AirflowDagImportErrors
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AirflowDagImportErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, job: airflow-statsd }
+            exp_annotations:
+              summary: "1 DAG file(s) fail to import"
+              description: "Check the Airflow UI or `airflow dags list-import-errors`."
+
+  # Task failure on a counter that already existed at 0 (normal case).
+  - interval: 15s
+    input_series:
+      - series: 'airflow_ti_finish{dag_id="minimal_dag", task_id="hello_task", state="failed"}'
+        values: '0x20 1x80'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AirflowTaskFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AirflowTaskFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, dag_id: minimal_dag, task_id: hello_task, state: failed }
+            exp_annotations:
+              summary: "Task minimal_dag.hello_task failed in the last 15 minutes"
+      # resolved once the failure is older than 15 min
+      - eval_time: 25m
+        alertname: AirflowTaskFailed
+        exp_alerts: []
+
+  # First failure after an exporter restart: the series appears directly at 1.
+  - interval: 15s
+    input_series:
+      - series: 'airflow_ti_finish{dag_id="failing_dag", task_id="boom_task", state="failed"}'
+        values: '_x20 1x80'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AirflowTaskFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, dag_id: failing_dag, task_id: boom_task, state: failed }
+            exp_annotations:
+              summary: "Task failing_dag.boom_task failed in the last 15 minutes"
+      - eval_time: 25m
+        alertname: AirflowTaskFailed
+        exp_alerts: []
+
+  # First failed DAG run after an exporter restart.
+  - interval: 15s
+    input_series:
+      - series: 'airflow_dagrun_duration_count{dag_id="failing_dag", state="failed"}'
+        values: '_x20 1x80'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AirflowDagRunFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, dag_id: failing_dag, state: failed }
+            exp_annotations:
+              summary: "DAG failing_dag had a failed run in the last 15 minutes"
+      - eval_time: 25m
+        alertname: AirflowDagRunFailed
+        exp_alerts: []
+
+  # A drifted run (share 0.5) after a normal one; the next run is back to normal.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_segmentation_drift_share{job="airflow-statsd"}'
+        values: '0x10 0.5x10 0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SegmentationDataDrift
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SegmentationDataDrift
+        exp_alerts:
+          - exp_labels: { severity: warning, job: airflow-statsd }
+            exp_annotations:
+              summary: "Customer features drifted: 50% of the features"
+              description: "See the Evidently report (lake/drift/drift_report.html or the MLflow run); per feature: airflow_segmentation_feature_drift."
+      - eval_time: 25m
+        alertname: SegmentationDataDrift
+        exp_alerts: []
+
+  # Successful runs must not trigger the failure alerts.
+  - interval: 15s
+    input_series:
+      - series: 'airflow_ti_finish{dag_id="minimal_dag", task_id="hello_task", state="success"}'
+        values: '0+1x40'
+      - series: 'airflow_ti_finish{dag_id="minimal_dag", task_id="hello_task", state="failed"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AirflowTaskFailed
+        exp_alerts: []

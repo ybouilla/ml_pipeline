@@ -1,0 +1,10 @@
+# Load the dashboards copied to /etc/grafana/dashboards (grafana_dashboards/ in the repo).
+apiVersion: 1
+
+providers:
+  - name: ml-pipelines
+    folder: Airflow
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards

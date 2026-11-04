@@ -1,0 +1,36 @@
+# Segment "premium": high spend, frequent orders, recent activity.
+# Each segment is a separate config with its own value ranges, so the union
+# of all segments has real cluster structure (inside one config, Fakelake
+# columns are independent uniform draws: no structure to find).
+columns:
+  - name: customer_id
+    provider: Increment.integer
+    start: 100000          # id ranges are disjoint between segments
+  - name: segment          # ground truth: used for evaluation only, never as a feature
+    provider: Constant.string
+    data: premium
+  - name: email
+    provider: Person.email
+  - name: annual_spend
+    provider: Random.Number.f64
+    min: 3000.0
+    max: 8000.0
+  - name: orders_per_year
+    provider: Random.Number.i32
+    min: 20
+    max: 60
+  - name: age
+    provider: Random.Number.i32
+    min: 35
+    max: 65
+    presence: 0.98         # 2% missing values, handled in staging
+  - name: days_since_last_order
+    provider: Random.Number.i32
+    min: 0
+    max: 30
+
+info:
+  output_name: customers_premium
+  output_format: parquet
+  rows: 3_000
+  seed: 1

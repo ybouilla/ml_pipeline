@@ -1,0 +1,33 @@
+# Segment "young_frequent": young customers, many small orders, very recent activity.
+columns:
+  - name: customer_id
+    provider: Increment.integer
+    start: 300000
+  - name: segment
+    provider: Constant.string
+    data: young_frequent
+  - name: email
+    provider: Person.email
+  - name: annual_spend
+    provider: Random.Number.f64
+    min: 500.0
+    max: 2000.0
+  - name: orders_per_year
+    provider: Random.Number.i32
+    min: 40
+    max: 90
+  - name: age
+    provider: Random.Number.i32
+    min: 18
+    max: 30
+    presence: 0.98
+  - name: days_since_last_order
+    provider: Random.Number.i32
+    min: 0
+    max: 15
+
+info:
+  output_name: customers_young_frequent
+  output_format: parquet
+  rows: 4_000
+  seed: 3
