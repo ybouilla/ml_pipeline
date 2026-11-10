@@ -81,6 +81,15 @@ def log_drift_to_mlflow(run_id: str, drift: dict, uri: str | None = None) -> Non
         mlflow.log_artifact(drift["html_path"], artifact_path="reports")
 
 
+def log_report_to_mlflow(run_id: str, path: Path, uri: str | None = None) -> None:
+    """Add an HTML report to an existing run."""
+    import mlflow
+
+    mlflow.set_tracking_uri(uri or default_mlflow_uri())
+    with mlflow.start_run(run_id=run_id):
+        mlflow.log_artifact(str(path), artifact_path="reports")
+
+
 def _log_to_mlflow(result, metrics, data, report_html, uri) -> str:
     import mlflow  # imported lazily: not needed when MLflow logging is off (tests, CI)
     import mlflow.sklearn

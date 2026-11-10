@@ -16,6 +16,8 @@ __pycache__/
 .venv/
 # Evidently's own venv (conflicts with Airflow's pins, see readme)
 .venv-evidently/
+# Spark's own venv (see readme)
+.venv-spark/
 
 # downloaded binaries and archives
 *.tar.gz

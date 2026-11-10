@@ -42,6 +42,13 @@ class Paths:
                 "html_path": str(self.drift_dir / "drift_report.html")}
 
     @property
+    def cluster_files(self) -> dict[str, str]:
+        """Input and output of the per-cluster Spark job (strings: they cross process boundaries)."""
+        clusters_dir = self.lake_dir / "clusters"
+        return {"input_path": str(clusters_dir / "customers.parquet"),
+                "output_dir": str(clusters_dir / "insights")}
+
+    @property
     def reports_dir(self) -> Path:
         return self.lake_dir / "reports"
 
@@ -66,6 +73,11 @@ def find_fakelake() -> str:
 def evidently_python() -> str:
     """Python of the Evidently venv (it cannot share Airflow's environment)."""
     return os.environ.get("EVIDENTLY_PYTHON", str(REPO_ROOT / ".venv-evidently" / "bin" / "python"))
+
+
+def spark_python() -> str:
+    """Python of the Spark venv (kept apart from Airflow's pins, like Evidently)."""
+    return os.environ.get("SPARK_PYTHON", str(REPO_ROOT / ".venv-spark" / "bin" / "python"))
 
 
 def default_mlflow_uri() -> str:

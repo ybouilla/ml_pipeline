@@ -71,6 +71,16 @@ jobs:
           uv venv .venv-evidently --python "$PYTHON_VERSION"
           uv pip install --python .venv-evidently/bin/python -r requirements-evidently.txt
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Create the Spark venv
+        run: |
+          uv venv .venv-spark --python "$PYTHON_VERSION"
+          uv pip install --python .venv-spark/bin/python -r requirements-spark.txt
+
       - name: Test segmentation (unit + end-to-end on small Fakelake data)
         run: pytest tests/segmentation -v
 

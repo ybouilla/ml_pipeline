@@ -15,7 +15,7 @@ def run(tmp_path_factory):
         pytest.skip("fakelake binary not found (set FAKELAKE_BIN)")
     paths = Paths(tmp_path_factory.mktemp("lake"))
     metrics = pipeline.run_all(paths, rows=400, log_to_mlflow=False, check_drift=False,
-                               k_range=range(2, 7))
+                               process_clusters=False, k_range=range(2, 7))
     return paths, metrics
 
 
