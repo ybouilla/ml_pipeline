@@ -100,6 +100,23 @@ def step_load_cluster_results(paths: Paths) -> int:
         return warehouse.load_parquet_dir(con, "mart.customer_insights", paths.cluster_files["output_dir"])
 
 
+def step_insights_metrics(paths: Paths) -> dict:
+    """Check of the Spark results, sent to statsd by the DAG (airflow_segmentation_insights_*).
+
+    missing = clustered customers outside the noise without exactly one insight row:
+    0 when complete, > 0 when rows were lost, < 0 when rows were duplicated."""
+    with warehouse.connect(paths.warehouse) as con:
+        clustered, noise = con.execute(
+            "SELECT count(*), count(*) FILTER (WHERE cluster = -1) FROM mart.clustered_customers"
+        ).fetchone()
+        customers, clusters, max_atypicality = con.execute(
+            "SELECT count(*), count(DISTINCT cluster), max(atypicality) FROM mart.customer_insights"
+        ).fetchone()
+    return {"customers": customers, "clusters": clusters, "left_out": noise,
+            "missing": clustered - noise - customers,
+            "max_atypicality": None if max_atypicality is None else float(max_atypicality)}
+
+
 def step_insights_report(paths: Paths, run_id: str | None = None) -> str:
     """Write the report of the Spark results and attach it to the training run."""
     from segmentation.report import build_insights_report  # sklearn and Plotly import only here
@@ -140,6 +157,7 @@ def run_all(paths: Paths | None = None, rows: int | None = None, log_to_mlflow: 
         step_export_clusters(paths)
         step_process_clusters(paths)
         metrics["n_customer_insights"] = step_load_cluster_results(paths)
+        metrics["insights"] = step_insights_metrics(paths)
         step_insights_report(paths, metrics["mlflow_run_id"])
     if check_drift:
         metrics["drift"] = step_drift(paths)

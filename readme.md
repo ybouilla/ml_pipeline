@@ -332,7 +332,7 @@ Pipeline: `Airflow --(statsd, UDP :8125)--> statsd_exporter --(:9102/metrics)-->
 | `monitoring/statsd_mapping.yml` | turns Airflow's dotted metric names into Prometheus metrics with `dag_id` / `task_id` / `state` / `pool` / `feature` labels |
 | `monitoring/rules.yml` | Prometheus alerting rules |
 | `prometheus-3.12.0.linux-amd64/prometheus.yml` | scrape config (loads `rules.yml`) |
-| `grafana_dashboards/` | Grafana dashboard (JSON export) |
+| `grafana_dashboards/` | Grafana dashboards (JSON): pipeline metrics, Airflow logs, Spark cluster processing |
 
 ### 8.1 Enable metrics in Airflow
 
@@ -410,6 +410,8 @@ then reach [http://localhost:9090](http://localhost:9090). Targets: [/targets](h
 | Seconds since each DAG file was parsed | `airflow_dag_processing_last_run_seconds_ago` |
 | Clustering quality (last run) | `airflow_segmentation_silhouette`, `airflow_segmentation_adjusted_rand_index`, `airflow_segmentation_n_clusters` |
 | Data drift (last run) | `airflow_segmentation_drift_share`, `airflow_segmentation_feature_drift` |
+| Spark results check (last run, set by `load_cluster_results`) | `airflow_segmentation_insights_customers`, `_clusters`, `_left_out`, `_missing` (0 when every clustered customer outside the noise has exactly one row), `_max_atypicality` |
+| Spark job duration (s) | `airflow_task_duration_sum{task_id="process_clusters"}` / `airflow_task_duration_count{task_id="process_clusters"}` |
 
 Airflow 2.9 also emits `ti_finish`, `task_duration` and `operator_successes` without any labels (a total over all DAGs). Filter with `{dag_id!=""}` to avoid counting those twice.
 
@@ -442,6 +444,10 @@ You should expect from Grafana the following dashboard:
 | `AirflowDagRunSlow` | p95 run duration over 1h is more than twice the p95 over 1d |
 | `SegmentationDataDrift` | the last segmentation run had ≥ 50% of its features drifting |
 | `SegmentationQualityLow` | the last segmentation run had a silhouette under 0.4 |
+| `SegmentationInsightsIncomplete` | the last Spark run lost or duplicated customers (`airflow_segmentation_insights_missing != 0`) |
+| `SparkJobSlow` | a `process_clusters` run took over 10 min in the last hour (usually a few seconds) |
+
+A failed Spark job is caught by `AirflowTaskFailed` (`task_id="process_clusters"`). Dashboard `grafana_dashboards/spark_cluster_processing.json` (folder *Airflow* with Docker compose): results check, durations and outcomes of the 4 Spark tasks, Spark log lines per level.
 
 Check the rules: `./prometheus-3.12.0.linux-amd64/promtool check rules monitoring/rules.yml`. Alerts are visible on [/alerts](http://localhost:9090/alerts).
 
@@ -552,9 +558,11 @@ Airflow log files ──▶ Grafana Alloy :12345 ──▶ Loki :3100 ──▶ 
 | `monitoring/loki/rules/fake/airflow_logs.yml` | LogQL alert rules (`fake` = Loki's tenant when auth is disabled) |
 | `monitoring/grafana/provisioning/datasources/loki.yml` | Loki datasource (uid `loki-airflow`) |
 | `grafana_dashboards/airflow_logs.json` | dashboard: ERROR/WARNING lines per task, data quality failures, searchable task logs, DAG parsing errors |
+| `grafana_dashboards/spark_cluster_processing.json` | dashboard: Spark results check and task durations (Prometheus), Spark log lines per level (Loki) |
 
 What Alloy does with each line:
 - labels: `job` (`airflow-tasks` / `airflow-dag-processing`), `dag_id`, `task_id`, `level` (`INFO`, `WARNING`, `ERROR`), `dag_file` for parsing logs
+- `spark_level` (`INFO`, `WARN`, `ERROR`...) on Spark's lines only: Spark logs through Airflow's subprocess output, so all its lines have `level="INFO"` (`[...] {process_utils.py:191} INFO - 26/11/10 23:10:09 WARN Utils: ...`)
 - `run_id` and `attempt` are **structured metadata**, not labels: they change at every run, and one label value per run would create one Loki stream per run
 - a traceback is kept in the same entry as the `ERROR` line that logged it (multiline stage)
 - the timestamp is the one written by Airflow, not the reading time. Lines older than 30 days (the retention) are rejected by Loki: expect `timestamp too old` errors in Loki's output on the first start, when Alloy reads old files
@@ -568,12 +576,14 @@ Example queries (Grafana → Explore → *Loki (airflow logs)*):
 | search a text | `{job="airflow-tasks"} \|= "DataQualityError"` |
 | ERROR lines per task over time | `sum by (dag_id, task_id) (count_over_time({job="airflow-tasks", level="ERROR"}[1h]))` |
 | DAG import problems | `{job="airflow-dag-processing", level=~"ERROR\|WARNING"}` |
+| Spark warnings and errors | `{job="airflow-tasks", task_id="process_clusters", spark_level=~"WARN\|ERROR"}` |
 
 **Log alerts** (Loki ruler, sent to the same Alertmanager as Prometheus' alerts):
 
 | Alert | Fires when |
 | ----- | ---------- |
 | `SegmentationDataQualityFailed` | a task logged a `DataQualityError` (`segmentation/quality.py`) in the last 15 min |
+| `SparkErrorLogs` | Spark logged `ERROR` or `FATAL` lines in the last 15 min (`spark_level`), also when the task succeeded |
 | `AirflowTaskErrorLogs` | a task logged `ERROR` lines in the last 15 min (severity `info`: Alertmanager UI only, not Discord, since `AirflowTaskFailed` already covers failures) |
 
 ### 10.3 Run Loki and Alloy locally
@@ -603,7 +613,7 @@ Check: Loki [http://localhost:3100/ready](http://localhost:3100/ready), loaded a
 ./loki-3.7.8/loki-linux-amd64 -config.file=monitoring/loki/loki.yml -config.expand-env=true -verify-config
 ./alloy-1.20.1/alloy-linux-amd64 fmt monitoring/alloy/config.alloy > /dev/null
 ```
-Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-alerting)) to get the Loki datasource; import `grafana_dashboards/airflow_logs.json` (Dashboards → New → Import). With Docker compose, both are provisioned automatically.
+Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-alerting)) to get the Loki datasource; import `grafana_dashboards/airflow_logs.json` and `grafana_dashboards/spark_cluster_processing.json` (Dashboards → New → Import). With Docker compose, both are provisioned automatically.
 
 # 11. Tests and CI
 

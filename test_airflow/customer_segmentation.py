@@ -56,8 +56,17 @@ def export_clusters():
 
 
 def load_cluster_results():
-    from segmentation.pipeline import step_load_cluster_results
-    return step_load_cluster_results(default_paths())
+    """Load the Spark results into DuckDB and send their check to statsd ->
+    Prometheus (airflow_segmentation_insights_*)."""
+    from airflow.stats import Stats
+    from segmentation.pipeline import step_insights_metrics, step_load_cluster_results
+
+    step_load_cluster_results(default_paths())
+    metrics = step_insights_metrics(default_paths())
+    for name, value in metrics.items():
+        if value is not None:
+            Stats.gauge(f"segmentation.insights.{name}", value)
+    return metrics
 
 
 def report_insights(ti):

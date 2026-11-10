@@ -70,13 +70,29 @@ def test_load_reads_every_parquet_file_of_the_directory(paths):
     assert pipeline.step_load_cluster_results(paths) == 2
 
 
-def test_insights_report_counts_the_customers_left_out(paths):
+def write_insights(paths, keep=None):
+    """Fake Spark output: one row per clustered customer outside the noise."""
     pipeline.step_export_clusters(paths)
     customers = pd.read_parquet(paths.cluster_files["input_path"])
     insights = customers[customers["cluster"] != -1][["customer_id", "cluster"]]
-    insights = insights.assign(spend_percentile=0.5, atypicality=1.0)
+    insights = insights.assign(spend_percentile=0.5, atypicality=1.0).iloc[slice(keep)]
     with warehouse.connect(paths.warehouse) as con:
         warehouse.write_table(con, "mart.customer_insights", insights)
+
+
+def test_insights_metrics_of_a_complete_run(paths):
+    write_insights(paths)
+    assert pipeline.step_insights_metrics(paths) == {
+        "customers": 6, "clusters": 2, "left_out": 1, "missing": 0, "max_atypicality": 1.0}
+
+
+def test_insights_metrics_count_lost_rows(paths):
+    write_insights(paths, keep=4)
+    assert pipeline.step_insights_metrics(paths)["missing"] == 2
+
+
+def test_insights_report_counts_the_customers_left_out(paths):
+    write_insights(paths)
 
     report = Path(pipeline.step_insights_report(paths)).read_text()
     assert "<th>customers</th><td>6</td>" in report

@@ -70,6 +70,8 @@ def metrics():
             "airflow.dag_processing.last_run.seconds_ago.minimal_airflow:3|g",
             "airflow.segmentation.drift_share:0.5|g",
             "airflow.segmentation.drift.annual_spend:0.42|g",
+            "airflow.segmentation.insights.missing:0|g",
+            "airflow.dag.customer_segmentation.process_clusters.duration:9000|ms",
             "airflow.scheduler_heartbeat:1|c",
         ]
         with socket.create_connection(("127.0.0.1", statsd_port)) as s:
@@ -130,3 +132,10 @@ def test_unmapped_metric_keeps_default_name(metrics):
     assert re.search(r"^airflow_scheduler_heartbeat 1$", metrics, re.M)
     # the drift_share gauge must not be caught by the per-feature drift rule
     assert re.search(r"^airflow_segmentation_drift_share 0\.5$", metrics, re.M)
+    # Spark results check (load_cluster_results): read by SegmentationInsightsIncomplete
+    assert re.search(r"^airflow_segmentation_insights_missing 0$", metrics, re.M)
+
+
+def test_spark_task_duration_has_the_bucket_read_by_spark_job_slow(metrics):
+    assert has_series(metrics, "airflow_task_duration_bucket",
+                      dag_id="customer_segmentation", task_id="process_clusters", le="600")
