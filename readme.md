@@ -19,6 +19,10 @@ segmentation/fakelake/*.yaml   raw → staging → mart  │     ↓ MLflow (par
                                                      └→ drift check (Evidently, own venv) vs reference snapshot
 ```
 
+# Below an illustration of the whole pipeline:
+
+![Animated walkthrough of the pipeline: data generation, DuckDB warehouse, auto-clustering, drift check, per-cluster Spark processing and monitoring](./imgs/pipeline_walkthrough.gif)
+
 **Contents**
 1. [Data](#1-data-fakelake-customer-segments)
 2. [Warehouse (DuckDB)](#2-warehouse-duckdb)
