@@ -104,6 +104,16 @@ Current result: GMM, robust scaler, k = 4, silhouette 0.62, **ARI (Adjusted Rank
 Lessons learnt while building it:
 - `avg_basket = spend / orders` is in the mart but **not** a clustering feature: its heavy tail (900 € in 1 order) split segments artificially (ARI 0.89 with it).
 - The silhouette does not know the truth: with overlapping segments it preferred k = 3 (merging `lapsed` and `occasional`). Always check the ARI when ground truth exists.
+- The winning algorithm is not stable, the clusters are: with `random_state=1` Birch wins instead of the Gaussian mixture, with exactly the same clusters (ARI 1.0 between the two). Compare runs with the ARI, not with the algorithm name.
+
+`tests/segmentation/test_model_quality.py` guards this on the full-size data (13,705 customers, ~75 s):
+
+| Check | Fails when |
+| ----- | ---------- |
+| quality floors | k ≠ 4, ARI vs the true segments < 0.95, or silhouette < 0.5 |
+| stability | another `random_state` (1, 2), or an 80% sample of the customers, gives clusters with ARI < 0.9 vs the reference run |
+| same data, same clusters | shuffling the rows, or multiplying one feature by 100, changes the clusters (ARI < 0.9) |
+| `avg_basket` | it becomes a clustering feature; a second test checks it still lowers the ARI under 0.95, and fails if the data changed so that it no longer does |
 
 # 4. Install
 
@@ -625,7 +635,7 @@ Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-ale
 
 | Job | What it checks |
 | --- | -------------- |
-| `segmentation` | downloads Fakelake, builds the Evidently and Spark venvs, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, per-cluster processing, and an end-to-end run on 400 rows per segment |
+| `segmentation` | downloads Fakelake, builds the Evidently and Spark venvs, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, per-cluster processing, an end-to-end run on 400 rows per segment, and model quality on full-size data (floors, stability, invariance) |
 | `monitoring` | `promtool check config` (+ rules), `promtool test rules monitoring/tests/rules_test.yml` (alert unit tests), `amtool check-config`, statsd mapping `--check-config`, then `pytest tests/monitoring`: YAML/JSON validity, no Discord webhook committed, Grafana rules reference the provisioned datasource, and a live statsd_exporter test that checks Airflow metrics get the right labels |
 | `dags` | installs Airflow 2.9.3 with its constraints, then `pytest tests/dags`: no import errors, DAG structure and schedules, task callables (`failing_dag` must fail, without retries) |
 | `docker` | `docker compose config`, builds every image, starts the stack, checks each service's health endpoint, that Loki loaded its alert rules, and that the DAGs import inside the Airflow image |
@@ -635,7 +645,7 @@ Run locally (from the repo root, in the airflow env, with `pip install pytest`):
 ./prometheus-3.12.0.linux-amd64/promtool test rules monitoring/tests/rules_test.yml
 pytest            # tests/segmentation + tests/dags + tests/monitoring
 ```
-- the end-to-end test needs the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, the Spark test needs `.venv-spark` and Java, and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
+- the end-to-end and model quality tests need the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, the Spark test needs `.venv-spark` and Java, and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
 - the DAG tests use a temporary `AIRFLOW_HOME` and SQLite, so they never touch `~/airflow` or Postgres
 
 # 12. Troubleshooting
