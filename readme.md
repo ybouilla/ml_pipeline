@@ -153,6 +153,13 @@ python -m venv .venv-evidently
 .venv-evidently/bin/pip install --no-cache-dir -r requirements-evidently.txt
 ```
 `requirements-evidently.txt` pins every package (`pip freeze` of a working venv): evidently 0.7.23 fails at import with pandas ≥ 3.1 (`ImportError: infer_dtype_from_object`). To upgrade, install the new versions in `.venv-evidently`, run `pytest tests/segmentation/test_drift.py`, then regenerate the file with `pip freeze`.
+* **DVC** (versions the drift reference, see [7. Drift detection](#7-drift-detection)), as a standalone tool so its dependencies stay out of the Airflow environment. The remote is a local folder, set in `.dvc/config.local` (not committed): set one on each machine, or a shared one (`dvc remote add -d storage s3://...`) in `.dvc/config`.
+```shell
+uv tool install dvc            # or: pipx install dvc
+dvc remote add --local -d localstore ~/dvc-storage/ml_pipelines
+dvc pull                       # drift_reference/customer_features.parquet
+```
+The repo turns off DVC's anonymous usage reporting (`core.analytics = false` in `.dvc/config`).
 * **Spark** in its own venv, plus Java 17. It runs in local mode (`local[*]`), so there is no cluster to start. The DAG runs the job with that interpreter (`@task.external_python`); override its path with `SPARK_PYTHON`.
 ```shell
 sudo apt install openjdk-17-jre-headless
@@ -281,6 +288,7 @@ The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages
 # (an empty file works: everything starts, only the Discord messages fail)
 mkdir -p monitoring/secrets && touch monitoring/secrets/discord_webhook
 
+dvc pull                            # the drift reference, copied into the Airflow image
 docker compose up -d --build        # first build: several minutes, ~4 GB of images
 docker compose ps
 docker compose exec airflow-scheduler airflow dags unpause customer_segmentation
@@ -331,7 +339,20 @@ rm -rf ./mlruns ./mlflow.db
 
 # 7. Drift detection
 
-`build_features` exports `mart.customer_features` to `lake/drift/current.parquet`; the first export is also copied to `reference.parquet`, the baseline every later run is compared with. To re-baseline: `rm lake/drift/reference.parquet`.
+`build_features` exports `mart.customer_features` to `lake/drift/current.parquet`, compared with the **reference** `drift_reference/customer_features.parquet`. The reference is a file chosen on purpose and versioned with [DVC](https://dvc.org): git keeps a small pointer (`customer_features.parquet.dvc`, with the file's md5), the data lives in the DVC remote. A run never creates or replaces it, so deleting `lake/` cannot turn a drifted run into the baseline. When the file is missing, `detect_drift` fails with `drift reference not found`.
+
+The current reference is a clean run (`drift = 0`, 13,705 customers).
+
+| What | Command |
+| ---- | ------- |
+| get the reference (after a clone, or before `docker compose build`) | `dvc pull` |
+| see it (rows, md5, feature means) | `python -m segmentation.reference show` |
+| make the last run's snapshot the new reference (runs `dvc add`) | `python -m segmentation.reference promote` |
+| ... or another snapshot | `python -m segmentation.reference promote --from path/to/features.parquet` |
+| then version it | `git add drift_reference/customer_features.parquet.dvc && git commit -m "drift reference: <why>"`, `git tag reference-2026-11`, `dvc push` |
+| compare with an older reference | `git checkout reference-2026-11 -- drift_reference/customer_features.parquet.dvc && dvc checkout`, run the DAG, then `git checkout HEAD -- drift_reference/ && dvc checkout` |
+
+Only promote a run you trust: from then on, every run is compared with it. `DRIFT_REFERENCE` points to another file without touching the versioned one. `tests/segmentation/test_reference.py` checks that the reference file matches the md5 in its `.dvc` pointer (a file replaced by hand, without `dvc add`, fails).
 
 Per feature, Evidently computes the Wasserstein distance (normed by the reference std) between reference and current: a feature drifts above **0.1**; the dataset drifts when **≥ 50%** of the features drift. Prometheus alert `SegmentationDataDrift` (`monitoring/rules.yml`) fires on `airflow_segmentation_drift_share >= 0.5` and goes to Discord through Alertmanager; `SegmentationQualityLow` fires when the silhouette drops under 0.4.
 

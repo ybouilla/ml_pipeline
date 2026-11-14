@@ -41,6 +41,9 @@ RUN python -m venv /home/airflow/.venv-spark \
 
 COPY --chown=airflow:root segmentation /opt/ml_pipelines/segmentation
 COPY --chown=airflow:root test_airflow /opt/ml_pipelines/test_airflow
+# Drift reference, versioned with DVC: run `dvc pull` before building, or detect_drift
+# fails with "drift reference not found" (the folder itself is in git, so the build works).
+COPY --chown=airflow:root drift_reference /opt/ml_pipelines/drift_reference
 
 ENV FAKELAKE_BIN=/usr/local/bin/fakelake \
     EVIDENTLY_PYTHON=/home/airflow/.venv-evidently/bin/python \

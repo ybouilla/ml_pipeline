@@ -1,6 +1,6 @@
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -15,11 +15,21 @@ SQL_DIR = PACKAGE_DIR / "sql"
 FEATURES = ["annual_spend", "orders_per_year", "age", "days_since_last_order"]
 
 
+def drift_reference() -> Path:
+    """Features every run is compared with for drift: a file chosen on purpose and
+    versioned with DVC (drift_reference/*.dvc in git, the data in the DVC remote).
+    Not in the lake, which is regenerated. Change it with `python -m segmentation.reference`."""
+    return Path(os.environ.get("DRIFT_REFERENCE",
+                               REPO_ROOT / "drift_reference" / "customer_features.parquet"))
+
+
 @dataclass(frozen=True)
 class Paths:
-    """Where the lake lives: raw parquet files + the DuckDB warehouse file."""
+    """Where the lake lives: raw parquet files + the DuckDB warehouse file,
+    plus the drift reference (outside the lake, see drift_reference())."""
 
     lake_dir: Path
+    reference: Path = field(default_factory=drift_reference)
 
     @property
     def raw_dir(self) -> Path:
@@ -31,13 +41,13 @@ class Paths:
 
     @property
     def drift_dir(self) -> Path:
-        """Feature snapshots compared by drift.py, and the Evidently report."""
+        """This run's feature snapshot, compared by drift.py, and the Evidently report."""
         return self.lake_dir / "drift"
 
     @property
     def drift_files(self) -> dict[str, str]:
         """Arguments of drift.compute_drift (strings: they cross process boundaries)."""
-        return {"reference_path": str(self.drift_dir / "reference.parquet"),
+        return {"reference_path": str(self.reference),
                 "current_path": str(self.drift_dir / "current.parquet"),
                 "html_path": str(self.drift_dir / "drift_report.html")}
 

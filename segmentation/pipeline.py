@@ -15,9 +15,7 @@ all are also attached to the MLflow run.
 """
 import argparse
 import json
-import shutil
 import subprocess
-from pathlib import Path
 
 from segmentation import quality, warehouse
 from segmentation.config import REPO_ROOT, Paths, default_paths, evidently_python, spark_python
@@ -40,15 +38,12 @@ def step_staging_and_quality(paths: Paths) -> None:
 
 
 def step_features(paths: Paths) -> int:
-    """Build mart.customer_features and snapshot it to parquet for drift detection
-    (the first snapshot also becomes the reference)."""
-    files = paths.drift_files
+    """Build mart.customer_features and snapshot it to parquet for drift detection.
+    The reference it is compared with is versioned apart (config.drift_reference)."""
     with warehouse.connect(paths.warehouse) as con:
         warehouse.build_mart(con)
         n_rows = con.execute("SELECT count(*) FROM mart.customer_features").fetchone()[0]
-        warehouse.export_parquet(con, "mart.customer_features", files["current_path"])
-    if not Path(files["reference_path"]).exists():
-        shutil.copyfile(files["current_path"], files["reference_path"])
+        warehouse.export_parquet(con, "mart.customer_features", paths.drift_files["current_path"])
     return n_rows
 
 
