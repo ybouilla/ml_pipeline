@@ -141,6 +141,57 @@ tests:
         alertname: SegmentationDataDrift
         exp_alerts: []
 
+  # Spark results: complete run, then 3 customers lost, then 2 duplicated, then complete.
+  - interval: 1m
+    input_series:
+      - series: 'airflow_segmentation_insights_missing{job="airflow-statsd"}'
+        values: '0x10 3x10 -2x10 0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SegmentationInsightsIncomplete
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SegmentationInsightsIncomplete
+        exp_alerts:
+          - exp_labels: { severity: warning, job: airflow-statsd }
+            exp_annotations:
+              summary: "Spark results do not match the clustered customers (3 customers off)"
+              description: "> 0: customers lost by the Spark job, < 0: duplicated rows. Check mart.customer_insights and the process_clusters logs."
+      - eval_time: 25m
+        alertname: SegmentationInsightsIncomplete
+        exp_alerts:
+          - exp_labels: { severity: warning, job: airflow-statsd }
+            exp_annotations:
+              summary: "Spark results do not match the clustered customers (-2 customers off)"
+              description: "> 0: customers lost by the Spark job, < 0: duplicated rows. Check mart.customer_insights and the process_clusters logs."
+      - eval_time: 35m
+        alertname: SegmentationInsightsIncomplete
+        exp_alerts: []
+
+  # process_clusters: a 9 s run at 10m (normal), a 900 s run at 30m (slow).
+  # Prometheus 3 stores the bucket as le="600.0".
+  - interval: 1m
+    input_series:
+      - series: 'airflow_task_duration_count{dag_id="customer_segmentation", task_id="process_clusters"}'
+        values: '0x10 1x20 2x100'
+      - series: 'airflow_task_duration_bucket{dag_id="customer_segmentation", task_id="process_clusters", le="600.0"}'
+        values: '0x10 1x120'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SparkJobSlow
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: SparkJobSlow
+        exp_alerts:
+          - exp_labels: { severity: warning, dag_id: customer_segmentation, task_id: process_clusters }
+            exp_annotations:
+              summary: "Spark job customer_segmentation.process_clusters took over 10 minutes"
+              description: "Usually a few seconds. See the task logs (Spark lines: spark_level label in Loki) and the Spark cluster processing dashboard."
+      # the slow run is out of the 1h window
+      - eval_time: 100m
+        alertname: SparkJobSlow
+        exp_alerts: []
+
   # Successful runs must not trigger the failure alerts.
   - interval: 15s
     input_series:

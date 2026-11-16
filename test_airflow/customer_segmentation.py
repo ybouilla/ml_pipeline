@@ -1,5 +1,6 @@
-"""Customer segmentation: Fakelake -> DuckDB (raw -> staging -> mart) -> auto-clustering,
-plus a data drift check of the features against a reference snapshot.
+"""Customer segmentation: Fakelake -> DuckDB (raw -> staging -> mart) -> auto-clustering
+-> per-cluster processing with Spark, plus a data drift check of the features against
+a reference snapshot.
 
 The logic lives in the `segmentation` package (repo root); this DAG only
 orchestrates it. Heavy imports (duckdb, sklearn, mlflow) happen inside the
@@ -21,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from segmentation.config import default_paths, evidently_python  # noqa: E402 (standard library only)
+from segmentation.config import default_paths, evidently_python, spark_python  # noqa: E402 (standard library only)
 
 
 def generate_data(params):
@@ -47,6 +48,30 @@ def build_features():
 def train_clustering():
     from segmentation.pipeline import step_train
     return step_train(default_paths())   # metrics dict -> XCom
+
+
+def export_clusters():
+    from segmentation.pipeline import step_export_clusters
+    return step_export_clusters(default_paths())
+
+
+def load_cluster_results():
+    """Load the Spark results into DuckDB and send their check to statsd ->
+    Prometheus (airflow_segmentation_insights_*)."""
+    from airflow.stats import Stats
+    from segmentation.pipeline import step_insights_metrics, step_load_cluster_results
+
+    step_load_cluster_results(default_paths())
+    metrics = step_insights_metrics(default_paths())
+    for name, value in metrics.items():
+        if value is not None:
+            Stats.gauge(f"segmentation.insights.{name}", value)
+    return metrics
+
+
+def report_insights(ti):
+    from segmentation.pipeline import step_insights_report
+    return step_insights_report(default_paths(), ti.xcom_pull(task_ids="train_clustering")["mlflow_run_id"])
 
 
 def emit_metrics(ti):
@@ -82,7 +107,7 @@ with DAG(
     default_args={"retries": 1},
     params={"drift": Param(0.0, type="number", minimum=0,
                            description="simulated drift: spend and orders x (1 + drift)")},
-    tags=["segmentation", "duckdb", "mlflow", "evidently"],
+    tags=["segmentation", "duckdb", "mlflow", "evidently", "spark"],
     doc_md=__doc__,
 ) as dag:
 
@@ -94,6 +119,14 @@ with DAG(
         sys.path.insert(0, repo_root)
         from segmentation.drift import compute_drift
         return compute_drift(**files)
+
+    # Spark has its own venv too, and only reads and writes parquet (never DuckDB)
+    @task.external_python(task_id="process_clusters", python=spark_python(), expect_airflow=False)
+    def process_clusters(repo_root: str, files: dict) -> None:
+        import sys
+        sys.path.insert(0, repo_root)
+        from segmentation.cluster_processing import run
+        run(repo_root, **files)
 
     steps = [
         PythonOperator(task_id="generate_data", python_callable=generate_data),
@@ -109,3 +142,9 @@ with DAG(
                 detect_drift(str(REPO_ROOT), default_paths().drift_files)]
     steps[-1] >> analysis >> PythonOperator(task_id="emit_metrics", python_callable=emit_metrics)
     analysis >> PythonOperator(task_id="log_reports", python_callable=log_reports)
+
+    (analysis[0]
+     >> PythonOperator(task_id="export_clusters", python_callable=export_clusters)
+     >> process_clusters(str(REPO_ROOT), default_paths().cluster_files)
+     >> PythonOperator(task_id="load_cluster_results", python_callable=load_cluster_results)
+     >> PythonOperator(task_id="report_insights", python_callable=report_insights))

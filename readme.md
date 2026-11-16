@@ -1,19 +1,27 @@
 # ML Pipelines
 ![mlflow](https://img.shields.io/badge/mlflow-%23d9ead3.svg?style=for-the-badge&logo=numpy&logoColor=blue)
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-017CEE?style=for-the-badge&logo=Apache%20Airflow&logoColor=white)
+![Duckdb](https://img.shields.io/badge/duckdb-%23FFF000.svg?style=for-the-badge&logo=duckdb&logoColor=black)
 ![Prometheus](https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=Prometheus&logoColor=white)
 ![Grafana](https://img.shields.io/badge/grafana-%23F46800.svg?style=for-the-badge&logo=grafana&logoColor=white)
+![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
+![Pytest](https://img.shields.io/badge/pytest-%23ffffff.svg?style=for-the-badge&logo=pytest&logoColor=2f9fe3)
 ![Static Badge](https://img.shields.io/badge/under_progress-blue)
 *Project still ongoing ...*
 
-An end-to-end ML pipeline on synthetic customer data: data generation (Fakelake), a DuckDB warehouse, automatic customer clustering tracked in MLflow, drift detection with Evidently, orchestrated by Airflow and monitored with statsd, Prometheus, Grafana and Discord alerts.
+An end-to-end ML pipeline on synthetic customer data: data generation (Fakelake), a DuckDB warehouse, automatic customer clustering tracked in MLflow, per-cluster processing with Spark, drift detection with Evidently, orchestrated by Airflow and monitored with statsd, Prometheus, Grafana and Discord alerts.
 
 ```
 Fakelake (YAML → parquet)  →  DuckDB warehouse  →  auto-clustering  →  DuckDB mart.customer_clusters
 segmentation/fakelake/*.yaml   raw → staging → mart  │     ↓ MLflow (params, metrics, all trials, model, Plotly report)
                                                      │     ↓ statsd → Prometheus → Grafana / Alertmanager → Discord
+                                                     │     ↓ per-cluster processing (Spark, own venv) → DuckDB mart.customer_insights
                                                      └→ drift check (Evidently, own venv) vs reference snapshot
 ```
+
+# Below an illustration of the whole pipeline:
+
+![Animated walkthrough of the pipeline: data generation, DuckDB warehouse, auto-clustering, drift check, per-cluster Spark processing and monitoring](./imgs/pipeline_walkthrough.gif)
 
 **Contents**
 1. [Data](#1-data-fakelake-customer-segments)
@@ -76,6 +84,8 @@ Everything lives in one file, `lake/warehouse.duckdb` (the generated parquet fil
 | `mart.customer_features` | `sql/mart_customer_features.sql` | clustering features, rows with a missing feature dropped (14,000 → 13,705 customers) |
 | `mart.customer_clusters` | `train.run_segmentation` | cluster of each customer + algorithm + MLflow run id |
 | `mart.cluster_profiles` | `sql/mart_cluster_profiles.sql` | size and average features per cluster |
+| `mart.clustered_customers` | `sql/mart_clustered_customers.sql` | cluster and features of each customer, exported to `lake/clusters/customers.parquet` for Spark |
+| `mart.customer_insights` | `cluster_processing.py` (Spark) | per customer, relative to its own cluster: `spend_percentile` and `atypicality` (largest robust z-score over the features); DBSCAN noise is left out |
 
 Data quality checks (`segmentation/quality.py`) run on staging and stop the pipeline on: duplicated ids, rows lost in de-duplication, more than 5% nulls, values out of range.
 
@@ -89,11 +99,21 @@ DuckDB allows a single writer: close other connections (and do not run two pipel
 
 `segmentation/autocluster.py` tries 2 scalers (standard, robust) × {KMeans, Gaussian mixture, Birch} for k = 2…8, plus DBSCAN with 3 `eps` values (48 trials), and keeps the trial with the best **score = silhouette × (1 − noise fraction)**. The penalty prevents DBSCAN from "winning" by labelling hard points as noise. Every trial is logged to MLflow (`trials.json`).
 
-Current result: GMM, robust scaler, k = 4, silhouette 0.62, **ARI 1.0** (the 4 Fakelake segments are recovered exactly).
+Current result: GMM, robust scaler, k = 4, silhouette 0.62, **ARI (Adjusted Rank Index) 1.0** (the 4 Fakelake segments are recovered exactly).
 
 Lessons learnt while building it:
 - `avg_basket = spend / orders` is in the mart but **not** a clustering feature: its heavy tail (900 € in 1 order) split segments artificially (ARI 0.89 with it).
 - The silhouette does not know the truth: with overlapping segments it preferred k = 3 (merging `lapsed` and `occasional`). Always check the ARI when ground truth exists.
+- The winning algorithm is not stable, the clusters are: with `random_state=1` Birch wins instead of the Gaussian mixture, with exactly the same clusters (ARI 1.0 between the two). Compare runs with the ARI, not with the algorithm name.
+
+`tests/segmentation/test_model_quality.py` guards this on the full-size data (13,705 customers, ~75 s):
+
+| Check | Fails when |
+| ----- | ---------- |
+| quality floors | k ≠ 4, ARI vs the true segments < 0.95, or silhouette < 0.5 |
+| stability | another `random_state` (1, 2), or an 80% sample of the customers, gives clusters with ARI < 0.9 vs the reference run |
+| same data, same clusters | shuffling the rows, or multiplying one feature by 100, changes the clusters (ARI < 0.9) |
+| `avg_basket` | it becomes a clustering feature; a second test checks it still lowers the ARI under 0.95, and fails if the data changed so that it no longer does |
 
 # 4. Install
 
@@ -133,6 +153,20 @@ python -m venv .venv-evidently
 .venv-evidently/bin/pip install --no-cache-dir -r requirements-evidently.txt
 ```
 `requirements-evidently.txt` pins every package (`pip freeze` of a working venv): evidently 0.7.23 fails at import with pandas ≥ 3.1 (`ImportError: infer_dtype_from_object`). To upgrade, install the new versions in `.venv-evidently`, run `pytest tests/segmentation/test_drift.py`, then regenerate the file with `pip freeze`.
+* **DVC** (versions the drift reference, see [7. Drift detection](#7-drift-detection)), as a standalone tool so its dependencies stay out of the Airflow environment. The remote is a local folder, set in `.dvc/config.local` (not committed): set one on each machine, or a shared one (`dvc remote add -d storage s3://...`) in `.dvc/config`.
+```shell
+uv tool install dvc            # or: pipx install dvc
+dvc remote add --local -d localstore ~/dvc-storage/ml_pipelines
+dvc pull                       # drift_reference/customer_features.parquet
+```
+The repo turns off DVC's anonymous usage reporting (`core.analytics = false` in `.dvc/config`).
+* **Spark** in its own venv, plus Java 17. It runs in local mode (`local[*]`), so there is no cluster to start. The DAG runs the job with that interpreter (`@task.external_python`); override its path with `SPARK_PYTHON`.
+```shell
+sudo apt install openjdk-17-jre-headless
+# from the airflow env, so the Python version matches (external_python pickles the task's arguments)
+python -m venv .venv-spark
+.venv-spark/bin/pip install --no-cache-dir -r requirements-spark.txt
+```
 * **PostgreSQL** (Airflow metadata DB)
 ```shell
 sudo apt update
@@ -161,6 +195,7 @@ sql_alchemy_conn = postgresql+psycopg2://airflow:airflow@localhost/airflow
 python -m segmentation.pipeline                 # full run, logs to MLflow (experiment customer_segmentation)
 python -m segmentation.pipeline --rows 500 --no-mlflow
 python -m segmentation.pipeline --drift 0.3     # simulated drift
+python -m segmentation.pipeline --no-spark      # skip the per-cluster Spark job
 ```
 
 ### 5.2 Airflow configuration
@@ -192,7 +227,11 @@ airflow dags trigger customer_segmentation --conf '{"drift": 0.3}'
 ```
 generate_data → load_raw → staging_and_quality → build_features ┬→ train_clustering ┬→ emit_metrics
                                                                 └→ detect_drift     ┴→ log_reports
+
+train_clustering → export_clusters → process_clusters (Spark) → load_cluster_results → report_insights
 ```
+`process_clusters` runs `process_cluster` of `segmentation/cluster_processing.py` once per cluster (`groupBy("cluster").applyInPandas(...)`): change that function and `SCHEMA` to process the clusters differently. Spark only reads and writes parquet in `lake/clusters/`, never DuckDB (single writer). A cluster is handled by one task and must fit in its memory. Cluster ids are not stable between runs, so logic meant for one business segment first needs a cluster → segment mapping.
+
 `emit_metrics` sends `segmentation.silhouette`, `segmentation.adjusted_rand_index`, `segmentation.drift_share`... to statsd, visible in Prometheus as `airflow_segmentation_*` (per-feature drift: `airflow_segmentation_feature_drift{feature=...}`).
 
 Other DAGs in `test_airflow/`: `minimal_airflow.py` (`minimal_dag`, a hello-world DAG) and `failing_dag.py` (always fails, used to test the alerts).
@@ -242,13 +281,14 @@ One image per service, in `docker/<service>/Dockerfile` (build context = repo ro
 | `alloy` | `docker/alloy` | [12345](http://localhost:12345) | reads the `airflow-logs` volume (read-only), pushes to Loki |
 | `grafana` | `docker/grafana` | [3000](http://localhost:3000) | provisioning (Prometheus + Loki) + dashboards from the repo |
 
-The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages of `docker/airflow/requirements.txt`, the Fakelake binary (checksum verified), the Evidently venv, and the `segmentation/` + `test_airflow/` code. Rebuild it after changing the code (`docker compose up -d --build`).
+The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages of `docker/airflow/requirements.txt`, the Fakelake binary (checksum verified), the Evidently venv, the Spark venv with Java 17, and the `segmentation/` + `test_airflow/` code. Rebuild it after changing the code (`docker compose up -d --build`).
 
 ```shell
 # once: the Discord webhook is a compose secret, shared by Alertmanager and Grafana
 # (an empty file works: everything starts, only the Discord messages fail)
 mkdir -p monitoring/secrets && touch monitoring/secrets/discord_webhook
 
+dvc pull                            # the drift reference, copied into the Airflow image
 docker compose up -d --build        # first build: several minutes, ~4 GB of images
 docker compose ps
 docker compose exec airflow-scheduler airflow dags unpause customer_segmentation
@@ -270,14 +310,17 @@ Differences with the local setup:
 | Report | Tool | Where | Content |
 | ------ | ---- | ----- | ------- |
 | `segmentation_report.html` | Plotly (`segmentation/report.py`) | `lake/reports/` + MLflow | customers in 2D (PCA) by cluster, cluster × true segment counts (what the ARI summarises), cluster profiles, feature distributions per cluster, score of every trial of the search |
+| `cluster_insights_report.html` | Plotly (`segmentation/report.py`) | `lake/reports/` + MLflow | results of the Spark job: annual spend by percentile inside each cluster, atypicality per cluster, the 5 most atypical customers of each cluster |
 | `drift_report.html` | Evidently (`segmentation/drift.py`) | `lake/drift/` + MLflow | distribution of each feature, current vs reference, with its drift score |
 
-Both are standalone HTML files (JS embedded), they open offline. The files in `lake/` are overwritten by each run; MLflow keeps them for every run. From WSL, open one in the Windows browser with:
+All are standalone HTML files (JS embedded), they open offline. The files in `lake/` are overwritten by each run; MLflow keeps them for every run. From WSL, open one in the Windows browser with:
 ```shell
 explorer.exe "$(wslpath -w lake/reports/segmentation_report.html)"
 ```
 
 ![evidently](./imgs/evidently_interface.gif)
+
+Machine learning Monitoring is mainly done using wasserstein distance between previous and current distribution.
 
 ### 6.2 MLflow
 
@@ -296,7 +339,20 @@ rm -rf ./mlruns ./mlflow.db
 
 # 7. Drift detection
 
-`build_features` exports `mart.customer_features` to `lake/drift/current.parquet`; the first export is also copied to `reference.parquet`, the baseline every later run is compared with. To re-baseline: `rm lake/drift/reference.parquet`.
+`build_features` exports `mart.customer_features` to `lake/drift/current.parquet`, compared with the **reference** `drift_reference/customer_features.parquet`. The reference is a file chosen on purpose and versioned with [DVC](https://dvc.org): git keeps a small pointer (`customer_features.parquet.dvc`, with the file's md5), the data lives in the DVC remote. A run never creates or replaces it, so deleting `lake/` cannot turn a drifted run into the baseline. When the file is missing, `detect_drift` fails with `drift reference not found`.
+
+The current reference is a clean run (`drift = 0`, 13,705 customers).
+
+| What | Command |
+| ---- | ------- |
+| get the reference (after a clone, or before `docker compose build`) | `dvc pull` |
+| see it (rows, md5, feature means) | `python -m segmentation.reference show` |
+| make the last run's snapshot the new reference (runs `dvc add`) | `python -m segmentation.reference promote` |
+| ... or another snapshot | `python -m segmentation.reference promote --from path/to/features.parquet` |
+| then version it | `git add drift_reference/customer_features.parquet.dvc && git commit -m "drift reference: <why>"`, `git tag reference-2026-11`, `dvc push` |
+| compare with an older reference | `git checkout reference-2026-11 -- drift_reference/customer_features.parquet.dvc && dvc checkout`, run the DAG, then `git checkout HEAD -- drift_reference/ && dvc checkout` |
+
+Only promote a run you trust: from then on, every run is compared with it. `DRIFT_REFERENCE` points to another file without touching the versioned one. `tests/segmentation/test_reference.py` checks that the reference file matches the md5 in its `.dvc` pointer (a file replaced by hand, without `dvc add`, fails).
 
 Per feature, Evidently computes the Wasserstein distance (normed by the reference std) between reference and current: a feature drifts above **0.1**; the dataset drifts when **≥ 50%** of the features drift. Prometheus alert `SegmentationDataDrift` (`monitoring/rules.yml`) fires on `airflow_segmentation_drift_share >= 0.5` and goes to Discord through Alertmanager; `SegmentationQualityLow` fires when the silhouette drops under 0.4.
 
@@ -311,7 +367,7 @@ Pipeline: `Airflow --(statsd, UDP :8125)--> statsd_exporter --(:9102/metrics)-->
 | `monitoring/statsd_mapping.yml` | turns Airflow's dotted metric names into Prometheus metrics with `dag_id` / `task_id` / `state` / `pool` / `feature` labels |
 | `monitoring/rules.yml` | Prometheus alerting rules |
 | `prometheus-3.12.0.linux-amd64/prometheus.yml` | scrape config (loads `rules.yml`) |
-| `grafana_dashboards/` | Grafana dashboard (JSON export) |
+| `grafana_dashboards/` | Grafana dashboards (JSON): pipeline metrics, Airflow logs, Spark cluster processing |
 
 ### 8.1 Enable metrics in Airflow
 
@@ -389,6 +445,8 @@ then reach [http://localhost:9090](http://localhost:9090). Targets: [/targets](h
 | Seconds since each DAG file was parsed | `airflow_dag_processing_last_run_seconds_ago` |
 | Clustering quality (last run) | `airflow_segmentation_silhouette`, `airflow_segmentation_adjusted_rand_index`, `airflow_segmentation_n_clusters` |
 | Data drift (last run) | `airflow_segmentation_drift_share`, `airflow_segmentation_feature_drift` |
+| Spark results check (last run, set by `load_cluster_results`) | `airflow_segmentation_insights_customers`, `_clusters`, `_left_out`, `_missing` (0 when every clustered customer outside the noise has exactly one row), `_max_atypicality` |
+| Spark job duration (s) | `airflow_task_duration_sum{task_id="process_clusters"}` / `airflow_task_duration_count{task_id="process_clusters"}` |
 
 Airflow 2.9 also emits `ti_finish`, `task_duration` and `operator_successes` without any labels (a total over all DAGs). Filter with `{dag_id!=""}` to avoid counting those twice.
 
@@ -421,6 +479,10 @@ You should expect from Grafana the following dashboard:
 | `AirflowDagRunSlow` | p95 run duration over 1h is more than twice the p95 over 1d |
 | `SegmentationDataDrift` | the last segmentation run had ≥ 50% of its features drifting |
 | `SegmentationQualityLow` | the last segmentation run had a silhouette under 0.4 |
+| `SegmentationInsightsIncomplete` | the last Spark run lost or duplicated customers (`airflow_segmentation_insights_missing != 0`) |
+| `SparkJobSlow` | a `process_clusters` run took over 10 min in the last hour (usually a few seconds) |
+
+A failed Spark job is caught by `AirflowTaskFailed` (`task_id="process_clusters"`). Dashboard `grafana_dashboards/spark_cluster_processing.json` (folder *Airflow* with Docker compose): results check, durations and outcomes of the 4 Spark tasks, Spark log lines per level.
 
 Check the rules: `./prometheus-3.12.0.linux-amd64/promtool check rules monitoring/rules.yml`. Alerts are visible on [/alerts](http://localhost:9090/alerts).
 
@@ -518,6 +580,7 @@ Restore the scheduler/exporter/DAG file afterwards (for the drift, trigger a nor
 
 ### 10.2 Logs in Grafana: Alloy → Loki
 
+In a nutshell, **Alloy** is the collector, **Loki** is the logging database.
 ```
 Airflow log files ──▶ Grafana Alloy :12345 ──▶ Loki :3100 ──▶ Grafana (Explore, "Airflow logs" dashboard)
                      (labels from the path)        └──▶ LogQL alert rules ──▶ Alertmanager ──▶ Discord
@@ -530,9 +593,11 @@ Airflow log files ──▶ Grafana Alloy :12345 ──▶ Loki :3100 ──▶ 
 | `monitoring/loki/rules/fake/airflow_logs.yml` | LogQL alert rules (`fake` = Loki's tenant when auth is disabled) |
 | `monitoring/grafana/provisioning/datasources/loki.yml` | Loki datasource (uid `loki-airflow`) |
 | `grafana_dashboards/airflow_logs.json` | dashboard: ERROR/WARNING lines per task, data quality failures, searchable task logs, DAG parsing errors |
+| `grafana_dashboards/spark_cluster_processing.json` | dashboard: Spark results check and task durations (Prometheus), Spark log lines per level (Loki) |
 
 What Alloy does with each line:
 - labels: `job` (`airflow-tasks` / `airflow-dag-processing`), `dag_id`, `task_id`, `level` (`INFO`, `WARNING`, `ERROR`), `dag_file` for parsing logs
+- `spark_level` (`INFO`, `WARN`, `ERROR`...) on Spark's lines only: Spark logs through Airflow's subprocess output, so all its lines have `level="INFO"` (`[...] {process_utils.py:191} INFO - 26/11/10 23:10:09 WARN Utils: ...`)
 - `run_id` and `attempt` are **structured metadata**, not labels: they change at every run, and one label value per run would create one Loki stream per run
 - a traceback is kept in the same entry as the `ERROR` line that logged it (multiline stage)
 - the timestamp is the one written by Airflow, not the reading time. Lines older than 30 days (the retention) are rejected by Loki: expect `timestamp too old` errors in Loki's output on the first start, when Alloy reads old files
@@ -546,12 +611,14 @@ Example queries (Grafana → Explore → *Loki (airflow logs)*):
 | search a text | `{job="airflow-tasks"} \|= "DataQualityError"` |
 | ERROR lines per task over time | `sum by (dag_id, task_id) (count_over_time({job="airflow-tasks", level="ERROR"}[1h]))` |
 | DAG import problems | `{job="airflow-dag-processing", level=~"ERROR\|WARNING"}` |
+| Spark warnings and errors | `{job="airflow-tasks", task_id="process_clusters", spark_level=~"WARN\|ERROR"}` |
 
 **Log alerts** (Loki ruler, sent to the same Alertmanager as Prometheus' alerts):
 
 | Alert | Fires when |
 | ----- | ---------- |
 | `SegmentationDataQualityFailed` | a task logged a `DataQualityError` (`segmentation/quality.py`) in the last 15 min |
+| `SparkErrorLogs` | Spark logged `ERROR` or `FATAL` lines in the last 15 min (`spark_level`), also when the task succeeded |
 | `AirflowTaskErrorLogs` | a task logged `ERROR` lines in the last 15 min (severity `info`: Alertmanager UI only, not Discord, since `AirflowTaskFailed` already covers failures) |
 
 ### 10.3 Run Loki and Alloy locally
@@ -581,7 +648,7 @@ Check: Loki [http://localhost:3100/ready](http://localhost:3100/ready), loaded a
 ./loki-3.7.8/loki-linux-amd64 -config.file=monitoring/loki/loki.yml -config.expand-env=true -verify-config
 ./alloy-1.20.1/alloy-linux-amd64 fmt monitoring/alloy/config.alloy > /dev/null
 ```
-Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-alerting)) to get the Loki datasource; import `grafana_dashboards/airflow_logs.json` (Dashboards → New → Import). With Docker compose, both are provisioned automatically.
+Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-alerting)) to get the Loki datasource; import `grafana_dashboards/airflow_logs.json` and `grafana_dashboards/spark_cluster_processing.json` (Dashboards → New → Import). With Docker compose, both are provisioned automatically.
 
 # 11. Tests and CI
 
@@ -589,7 +656,7 @@ Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-ale
 
 | Job | What it checks |
 | --- | -------------- |
-| `segmentation` | downloads Fakelake, builds the Evidently venv, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, and an end-to-end run on 400 rows per segment |
+| `segmentation` | downloads Fakelake, builds the Evidently and Spark venvs, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, per-cluster processing, an end-to-end run on 400 rows per segment, and model quality on full-size data (floors, stability, invariance) |
 | `monitoring` | `promtool check config` (+ rules), `promtool test rules monitoring/tests/rules_test.yml` (alert unit tests), `amtool check-config`, statsd mapping `--check-config`, then `pytest tests/monitoring`: YAML/JSON validity, no Discord webhook committed, Grafana rules reference the provisioned datasource, and a live statsd_exporter test that checks Airflow metrics get the right labels |
 | `dags` | installs Airflow 2.9.3 with its constraints, then `pytest tests/dags`: no import errors, DAG structure and schedules, task callables (`failing_dag` must fail, without retries) |
 | `docker` | `docker compose config`, builds every image, starts the stack, checks each service's health endpoint, that Loki loaded its alert rules, and that the DAGs import inside the Airflow image |
@@ -599,7 +666,7 @@ Run locally (from the repo root, in the airflow env, with `pip install pytest`):
 ./prometheus-3.12.0.linux-amd64/promtool test rules monitoring/tests/rules_test.yml
 pytest            # tests/segmentation + tests/dags + tests/monitoring
 ```
-- the end-to-end test needs the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
+- the end-to-end and model quality tests need the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, the Spark test needs `.venv-spark` and Java, and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
 - the DAG tests use a temporary `AIRFLOW_HOME` and SQLite, so they never touch `~/airflow` or Postgres
 
 # 12. Troubleshooting

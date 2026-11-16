@@ -82,6 +82,15 @@ def export_parquet(con, name: str, path: str | Path) -> None:
     con.execute(f"COPY {_check_name(name)} TO '{quoted}' (FORMAT parquet)")
 
 
+def load_parquet_dir(con, name: str, directory: str | Path) -> int:
+    """Create or replace table `name` from the parquet files of a directory
+    (e.g. the output of a Spark job). Returns the row count."""
+    _check_name(name)
+    quoted = str(directory).replace("'", "''")
+    con.execute(f"CREATE OR REPLACE TABLE {name} AS SELECT * FROM read_parquet('{quoted}/*.parquet')")
+    return con.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+
+
 def write_table(con, name: str, df: pd.DataFrame) -> None:
     """Create or replace table `name` (schema.table) with the content of df."""
     _check_name(name)

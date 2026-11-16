@@ -32,7 +32,7 @@ def _features(rng, scale=1.0, n=2000):
 def paths(tmp_path):
     if not Path(evidently_python()).exists():
         pytest.skip("Evidently venv not found (see readme: .venv-evidently)")
-    paths = Paths(tmp_path)
+    paths = Paths(tmp_path, reference=tmp_path / "reference.parquet")   # never the repo's reference
     paths.drift_dir.mkdir()
     _features(np.random.default_rng(0)).to_parquet(paths.drift_files["reference_path"])
     return paths

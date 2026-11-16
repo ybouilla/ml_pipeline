@@ -91,6 +91,15 @@ loki.process "airflow_format" {
   stage.labels {
     values = { level = "" }
   }
+  // Spark (process_clusters) logs through Airflow, so its lines all have level=INFO:
+  //   [...] {process_utils.py:191} INFO - 26/11/10 23:10:09 WARN Utils: ...
+  // Spark's own level becomes spark_level (only on Spark lines).
+  stage.regex {
+    expression = "^\\[[^\\]]+\\] (\\[SOURCE:[A-Z_]+\\] )?\\{[^}]+\\} [A-Z]+ - \\d{2}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} (?P<spark_level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL) "
+  }
+  stage.labels {
+    values = { spark_level = "" }
+  }
   // 2026-10-25T23:33:49.701+0100
   stage.timestamp {
     source = "time"

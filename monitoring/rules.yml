@@ -103,3 +103,28 @@ groups:
           severity: warning
         annotations:
           summary: "Clustering silhouette dropped to {{ $value | printf \"%.2f\" }}"
+
+  - name: spark-cluster-processing
+    rules:
+      # Set by load_cluster_results: clustered customers (noise excluded) without
+      # exactly one row in mart.customer_insights. > 0 lost, < 0 duplicated.
+      - alert: SegmentationInsightsIncomplete
+        expr: airflow_segmentation_insights_missing != 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spark results do not match the clustered customers ({{ $value }} customers off)"
+          description: "> 0: customers lost by the Spark job, < 0: duplicated rows. Check mart.customer_insights and the process_clusters logs."
+
+      # A process_clusters run over 10 min in the last hour (count > runs under 600s).
+      # le matches "600" (statsd_exporter) and "600.0" (Prometheus 3 normalises le).
+      # Like AirflowDagRunSlow, the first run after an exporter restart is not seen.
+      - alert: SparkJobSlow
+        expr: |
+          sum by (dag_id, task_id) (increase(airflow_task_duration_count{task_id="process_clusters"}[1h]))
+            > sum by (dag_id, task_id) (increase(airflow_task_duration_bucket{task_id="process_clusters", le=~"600(\\.0)?"}[1h]))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spark job {{ $labels.dag_id }}.{{ $labels.task_id }} took over 10 minutes"
+          description: "Usually a few seconds. See the task logs (Spark lines: spark_level label in Loki) and the Spark cluster processing dashboard."

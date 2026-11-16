@@ -1,0 +1,5 @@
+outs:
+- md5: 8bc4138c4cae5f76f6a98d7dd4e6cd24
+  size: 317462
+  hash: md5
+  path: customer_features.parquet

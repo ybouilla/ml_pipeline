@@ -16,6 +16,19 @@ groups:
           summary: "Data quality checks failed in {{ $labels.dag_id }}.{{ $labels.task_id }}"
           description: 'Details in Grafana > Explore > Loki: {job="airflow-tasks", dag_id="{{ $labels.dag_id }}"} |= "DataQualityError"'
 
+      - alert: SparkErrorLogs
+        # Spark's ERROR lines are logged by Airflow at INFO: AirflowTaskErrorLogs
+        # misses them. spark_level is set by monitoring/alloy/config.alloy.
+        expr: |
+          sum by (dag_id, task_id) (
+            count_over_time({job="airflow-tasks", spark_level=~"ERROR|FATAL"} [15m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} Spark ERROR log line(s) in {{ $labels.dag_id }}.{{ $labels.task_id }} in the last 15 minutes"
+          description: 'Details in Grafana > Explore > Loki: {job="airflow-tasks", task_id="{{ $labels.task_id }}", spark_level=~"ERROR|FATAL"}'
+
       - alert: AirflowTaskErrorLogs
         # ERROR lines, also in tasks that succeeded after a retry. Info: visible in
         # the Alertmanager UI but not sent to Discord (AirflowTaskFailed covers failures).
