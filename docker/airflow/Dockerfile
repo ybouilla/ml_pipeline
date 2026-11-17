@@ -44,6 +44,8 @@ COPY --chown=airflow:root test_airflow /opt/ml_pipelines/test_airflow
 # Drift reference, versioned with DVC: run `dvc pull` before building, or detect_drift
 # fails with "drift reference not found" (the folder itself is in git, so the build works).
 COPY --chown=airflow:root drift_reference /opt/ml_pipelines/drift_reference
+# Sensitive data inventory: read when the DAG is parsed (lineage datasets)
+COPY --chown=airflow:root governance /opt/ml_pipelines/governance
 
 ENV FAKELAKE_BIN=/usr/local/bin/fakelake \
     EVIDENTLY_PYTHON=/home/airflow/.venv-evidently/bin/python \

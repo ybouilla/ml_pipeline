@@ -34,9 +34,10 @@ segmentation/fakelake/*.yaml   raw → staging → mart  │     ↓ MLflow (par
 8. [Monitoring: statsd, Prometheus, Grafana](#8-monitoring-statsd-prometheus-grafana)
 9. [Alerts to Discord](#9-alerts-to-discord)
 10. [Logging](#10-logging)
-11. [Tests and CI](#11-tests-and-ci)
-12. [Troubleshooting](#12-troubleshooting)
-13. [TODO](#13-todo)
+11. [Sensitive data and lineage](#11-sensitive-data-and-lineage)
+12. [Tests and CI](#12-tests-and-ci)
+13. [Troubleshooting](#13-troubleshooting)
+14. [TODO](#14-todo)
 
 ---
 
@@ -280,6 +281,9 @@ One image per service, in `docker/<service>/Dockerfile` (build context = repo ro
 | `loki` | `docker/loki` | [3100](http://localhost:3100/ready) | Airflow logs + LogQL alert rules (see [10. Logging](#10-logging)) |
 | `alloy` | `docker/alloy` | [12345](http://localhost:12345) | reads the `airflow-logs` volume (read-only), pushes to Loki |
 | `grafana` | `docker/grafana` | [3000](http://localhost:3000) | provisioning (Prometheus + Loki) + dashboards from the repo |
+| `marquez-api` | `marquezproject/marquez:0.50.0` | [5002](http://localhost:5002/api/v1/namespaces) (admin 5003) | lineage of every task run, sent by Airflow's OpenLineage provider |
+| `marquez-web` | `marquezproject/marquez-web:0.50.0` | [3001](http://localhost:3001) | Marquez UI: lineage graph, datasets and the class of each column |
+| `marquez-db` | `postgres:14.15` | - | Marquez's database |
 
 The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages of `docker/airflow/requirements.txt`, the Fakelake binary (checksum verified), the Evidently venv, the Spark venv with Java 17, and the `segmentation/` + `test_airflow/` code. Rebuild it after changing the code (`docker compose up -d --build`).
 
@@ -459,7 +463,7 @@ Install and run (terminal #4):
 sudo apt install grafana
 sudo grafana-server --homepath /usr/share/grafana --config /etc/grafana/grafana.ini
 ```
-then reach [http://localhost:3000](http://localhost:3000) (user `admin`, password `airflow`; to reset it, see [Troubleshooting](#12-troubleshooting)). To also get the Grafana alerts, start it with the provisioning folder instead (see [9.3](#93-option-b-grafana-alerting)).
+then reach [http://localhost:3000](http://localhost:3000) (user `admin`, password `airflow`; to reset it, see [Troubleshooting](#13-troubleshooting)). To also get the Grafana alerts, start it with the provisioning folder instead (see [9.3](#93-option-b-grafana-alerting)).
 
 You should expect from Grafana the following dashboard:
 
@@ -650,16 +654,65 @@ Check: Loki [http://localhost:3100/ready](http://localhost:3100/ready), loaded a
 ```
 Restart Grafana with the provisioning folder (see [9.3](#93-option-b-grafana-alerting)) to get the Loki datasource; import `grafana_dashboards/airflow_logs.json` and `grafana_dashboards/spark_cluster_processing.json` (Dashboards → New → Import). With Docker compose, both are provisioned automatically.
 
-# 11. Tests and CI
+# 11. Sensitive data and lineage
+
+Two pieces: an **inventory** of the sensitive data, versioned in git, and **lineage** of every task run in [Marquez](https://marquezproject.ai), which together answer audit questions: where does the email go, which runs wrote `staging.customers` and when, where do copies of the customers' data live.
+
+### 11.1 Inventory (`governance/sensitive_data.yml`)
+
+Every dataset the pipeline writes (DuckDB tables and parquet files), every column, its class, its layer and where copies live (`stored_in`: lake, DuckDB file, DVC remote, Airflow image, MLflow for the reports). The data is synthetic, but classified as if it were real.
+
+| Class | Examples | Marquez tag |
+| ----- | -------- | ----------- |
+| `direct_identifier` | `email` | PII |
+| `pseudonymous_id` | `customer_id` | SENSITIVE |
+| `quasi_identifier` | `age` | SENSITIVE |
+| `personal` | spend, orders, recency, `avg_basket` | SENSITIVE |
+| `derived_personal` | `cluster`, `spend_percentile`, `atypicality` (profiling) | SENSITIVE |
+| `ground_truth` | `segment` | SENSITIVE |
+| `aggregate`, `technical` | `mart.cluster_profiles`, run ids, timestamps | |
+
+Policy: a `direct_identifier` may only appear in the `raw` and `staging` layers; the email never reaches the mart, the exports, the drift reference or the reports.
+
+```shell
+python -m segmentation.governance     # every column per class, then the policy check
+```
+
+`tests/segmentation/test_governance.py` runs the pipeline on small data and fails when a table or parquet file has a column the inventory does not declare (or declares a column that no longer exists), when a table or parquet output is not declared at all, or when the policy is broken. Adding a column or an output therefore means classifying it.
+
+### 11.2 Lineage in Marquez
+
+Each task of the DAG declares what it reads and writes (`inlets` / `outlets`, built by `segmentation.governance.lineage()` from the inventory). Airflow's OpenLineage provider sends them to Marquez at every task run, with each column's class as its schema description (`direct_identifier [PII]`) and a `sensitiveData` facet (layer, classes, `stored_in`).
+
+| What | Where |
+| ---- | ----- |
+| Marquez UI: lineage graph, datasets with their columns, run history | [http://localhost:3001](http://localhost:3001), namespaces `ml_pipelines` (jobs), `duckdb://warehouse` and `file://ml_pipelines` (datasets) |
+| Marquez API | [http://localhost:5002/api/v1/namespaces](http://localhost:5002/api/v1/namespaces) |
+| a dataset's columns and classes | `curl "http://localhost:5002/api/v1/namespaces/duckdb%3A%2F%2Fwarehouse/datasets/staging.customers"` |
+
+With Docker compose, Marquez (`marquez-db`, `marquez-api`, `marquez-web`) starts with the stack and Airflow is configured for it. Locally, start Marquez with Docker, install the provider next to Airflow **without** the constraints file (it would downgrade packages MLflow and pydantic need), and point Airflow to it:
+```shell
+pip install apache-airflow-providers-openlineage==1.9.1 openlineage-python==1.18.0 openlineage-integration-common==1.18.0
+export AIRFLOW__OPENLINEAGE__NAMESPACE=ml_pipelines
+export AIRFLOW__OPENLINEAGE__TRANSPORT='{"type": "http", "url": "http://localhost:5002", "endpoint": "api/v1/lineage"}'
+```
+Without a transport, the provider turns itself off; without the provider, the DAG runs without lineage.
+
+Limits:
+- **Who opened the data is not recorded**: DuckDB files and parquet have no access log. Lineage audits what the pipeline does, not what people read. Access audits need a database that logs access (Postgres with pgaudit, a cloud warehouse).
+- `airflow tasks test` sends only the START event of a run (Airflow skips the success listener in test mode); scheduled runs send START and COMPLETE.
+- Marquez's database uses Marquez's default credentials (`marquez` / `marquez`, in its image's configuration). It is not exposed outside the compose network; change it with a custom `MARQUEZ_CONFIG` before any shared deployment.
+
+# 12. Tests and CI
 
 `.github/workflows/build_test.yml` runs on pushes to `dev`/`master` and on PRs to `master`, with four jobs:
 
 | Job | What it checks |
 | --- | -------------- |
-| `segmentation` | downloads Fakelake, builds the Evidently and Spark venvs, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, per-cluster processing, an end-to-end run on 400 rows per segment, and model quality on full-size data (floors, stability, invariance) |
+| `segmentation` | downloads Fakelake, builds the Evidently and Spark venvs, then `pytest tests/segmentation`: auto-clustering on synthetic blobs, warehouse layers and quality checks on small parquet files, report content, drift detection, per-cluster processing, an end-to-end run on 400 rows per segment, model quality on full-size data (floors, stability, invariance), and the sensitive data inventory against the real outputs |
 | `monitoring` | `promtool check config` (+ rules), `promtool test rules monitoring/tests/rules_test.yml` (alert unit tests), `amtool check-config`, statsd mapping `--check-config`, then `pytest tests/monitoring`: YAML/JSON validity, no Discord webhook committed, Grafana rules reference the provisioned datasource, and a live statsd_exporter test that checks Airflow metrics get the right labels |
-| `dags` | installs Airflow 2.9.3 with its constraints, then `pytest tests/dags`: no import errors, DAG structure and schedules, task callables (`failing_dag` must fail, without retries) |
-| `docker` | `docker compose config`, builds every image, starts the stack, checks each service's health endpoint, that Loki loaded its alert rules, and that the DAGs import inside the Airflow image |
+| `dags` | installs Airflow 2.9.3 (+ OpenLineage provider) with its constraints, then `pytest tests/dags`: no import errors, DAG structure and schedules, task callables (`failing_dag` must fail, without retries), the lineage of each task |
+| `docker` | `docker compose config`, builds every image, starts the stack, checks each service's health endpoint, that Loki loaded its alert rules, that the DAGs import inside the Airflow image, and that a task's lineage reaches Marquez with the column classes |
 
 Run locally (from the repo root, in the airflow env, with `pip install pytest`):
 ```shell
@@ -669,14 +722,14 @@ pytest            # tests/segmentation + tests/dags + tests/monitoring
 - the end-to-end and model quality tests need the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, the Spark test needs `.venv-spark` and Java, and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
 - the DAG tests use a temporary `AIRFLOW_HOME` and SQLite, so they never touch `~/airflow` or Postgres
 
-# 12. Troubleshooting
+# 13. Troubleshooting
 
 Reset the Grafana admin password:
 ```shell
 sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini admin reset-admin-password
 ```
 
-# 13. TODO
+# 14. TODO
 
 * MLflow: stop saving the model with pickle.
 * Build a lightweight AI agent:

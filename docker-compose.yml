@@ -1,5 +1,6 @@
 # Full stack: Airflow (+ segmentation pipeline), MLflow, statsd_exporter,
-# Prometheus, Alertmanager, Loki + Alloy (logs), Grafana. See readme, section "Docker".
+# Prometheus, Alertmanager, Loki + Alloy (logs), Grafana, Marquez (lineage).
+# See readme, section "Docker".
 #
 #   mkdir -p monitoring/secrets && touch monitoring/secrets/discord_webhook   # once (URL optional)
 #   docker compose up -d --build
@@ -21,6 +22,9 @@ x-airflow-common: &airflow-common
     AIRFLOW__METRICS__STATSD_PORT: "8125"
     AIRFLOW__METRICS__STATSD_PREFIX: airflow
     MLFLOW_TRACKING_URI: http://mlflow:5000
+    # lineage of every task run (inlets/outlets of the DAG) to Marquez
+    AIRFLOW__OPENLINEAGE__NAMESPACE: ml_pipelines
+    AIRFLOW__OPENLINEAGE__TRANSPORT: '{"type": "http", "url": "http://marquez-api:5000", "endpoint": "api/v1/lineage"}'
   volumes:
     - lake:/opt/ml_pipelines/lake          # Fakelake parquet + DuckDB warehouse + reports
     - airflow-logs:/opt/airflow/logs
@@ -175,6 +179,50 @@ services:
       - loki
     restart: unless-stopped
 
+  # ---------- Marquez: lineage of each run + sensitivity of each column ----------
+  # Marquez's own images and configuration (marquez.dev.yml, inside the image):
+  # database marquez / user marquez / password marquez, on the internal network only.
+  marquez-db:
+    image: postgres:14.15
+    environment:
+      POSTGRES_USER: marquez
+      POSTGRES_PASSWORD: marquez
+      POSTGRES_DB: marquez
+    volumes:
+      - marquez-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "marquez"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
+
+  marquez-api:
+    image: marquezproject/marquez:0.50.0
+    environment:
+      MARQUEZ_PORT: "5000"
+      MARQUEZ_ADMIN_PORT: "5001"
+      POSTGRES_HOST: marquez-db
+      SEARCH_ENABLED: "false"      # no OpenSearch: search by name still works in the UI
+    ports:
+      - "5002:5000"                # API (5000 is MLflow on the host)
+      - "5003:5001"                # admin: /healthcheck
+    depends_on:
+      marquez-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  marquez-web:
+    image: marquezproject/marquez-web:0.50.0
+    environment:
+      MARQUEZ_HOST: marquez-api
+      MARQUEZ_PORT: "5000"
+      WEB_PORT: "3000"
+    ports:
+      - "3001:3000"                # 3000 is Grafana on the host
+    depends_on:
+      - marquez-api
+    restart: unless-stopped
+
 secrets:
   discord_webhook:
     file: ./monitoring/secrets/discord_webhook   # gitignored
@@ -189,3 +237,4 @@ volumes:
   grafana-data:
   loki-data:
   alloy-data:
+  marquez-db-data:
