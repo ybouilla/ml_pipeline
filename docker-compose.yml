@@ -25,6 +25,12 @@ x-airflow-common: &airflow-common
     # lineage of every task run (inlets/outlets of the DAG) to Marquez
     AIRFLOW__OPENLINEAGE__NAMESPACE: ml_pipelines
     AIRFLOW__OPENLINEAGE__TRANSPORT: '{"type": "http", "url": "http://marquez-api:5000", "endpoint": "api/v1/lineage"}'
+    # where process_clusters runs: local Spark, or `SPARK_BACKEND=databricks docker compose up -d`
+    SPARK_BACKEND: ${SPARK_BACKEND:-local}
+  # DATABRICKS_HOST / DATABRICKS_TOKEN (gitignored, optional: only for SPARK_BACKEND=databricks)
+  env_file:
+    - path: docker/airflow/.env
+      required: false
   volumes:
     - lake:/opt/ml_pipelines/lake          # Fakelake parquet + DuckDB warehouse + reports
     - airflow-logs:/opt/airflow/logs

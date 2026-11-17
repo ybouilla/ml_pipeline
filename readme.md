@@ -307,6 +307,35 @@ Differences with the local setup:
 - MLflow runs through its tracking server (`MLFLOW_TRACKING_URI=http://mlflow:5000`), which stores the artifacts itself
 - the lake (`lake/`: parquet, DuckDB, reports) is the `lake` volume: `docker compose cp airflow-scheduler:/opt/ml_pipelines/lake/reports .` to get the reports out, or open them in MLflow
 
+### 5.7 Run the Spark step on Databricks
+
+`process_clusters` can run as a serverless job on Databricks (Free Edition works) instead of local Spark. Same logic and same results: on the 13,705 customers, local Spark and Databricks give identical `spend_percentile` and `atypicality`.
+
+```
+export_clusters ─▶ upload customers.parquet to the volume /Volumes/workspace/ml_pipelines/clusters
+process_clusters ─▶ one-time serverless run of a script generated from cluster_processing.process_cluster
+                 ─▶ download insights/*.parquet to lake/clusters/insights ─▶ load_cluster_results (unchanged)
+```
+
+1. In your workspace: Settings → Developer → Access tokens → generate a token.
+2. In `docker/airflow/.env` (gitignored, never baked into an image):
+   ```
+   DATABRICKS_HOST=https://<your-workspace>.cloud.databricks.com
+   DATABRICKS_TOKEN=<token>
+   ```
+3. Check, then run with the Databricks backend (read when the DAG is parsed: restart the scheduler after a change):
+   ```shell
+   python -m segmentation.databricks_job check      # authentication, creates schema + volume if missing
+   export SPARK_BACKEND=databricks                  # default: local
+   python -m segmentation.pipeline                  # or the DAG; Docker: SPARK_BACKEND=databricks docker compose up -d
+   ```
+
+- Created in the workspace when missing: schema `workspace.ml_pipelines`, volume `clusters`, the job script in `/Users/<you>/ml_pipelines/cluster_job.py`. The results are also written to the table `workspace.ml_pipelines.customer_insights`, so Unity Catalog shows their lineage. Override the catalog and schema with `DATABRICKS_CATALOG`, `DATABRICKS_SCHEMA`.
+- Runs with `databricks-sdk` in Airflow's environment (installed with MLflow): no Databricks provider, no pyspark or Java locally. The task returns the run id and its page URL (XCom).
+- About 40-70 s per run, mostly serverless startup: slower than local Spark at this size. The point is the platform (Unity Catalog, cluster-free Spark), not speed.
+- Free Edition: serverless only, at most 5 concurrent tasks, a daily compute quota (exceeding it stops compute for the day), and **no commercial use**. The customers' data leaves your machine: the inventory (`governance/sensitive_data.yml`) lists the volume and the table as storage locations.
+- Tests: `tests/segmentation/test_databricks_job.py` uses a mocked workspace; a real run is opt-in: `DATABRICKS_TESTS=1 pytest tests/segmentation/test_databricks_job.py`.
+
 # 6. Reports and MLflow
 
 ### 6.1 Reports
@@ -719,7 +748,7 @@ Run locally (from the repo root, in the airflow env, with `pip install pytest`):
 ./prometheus-3.12.0.linux-amd64/promtool test rules monitoring/tests/rules_test.yml
 pytest            # tests/segmentation + tests/dags + tests/monitoring
 ```
-- the end-to-end and model quality tests need the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, the Spark test needs `.venv-spark` and Java, and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
+- the end-to-end and model quality tests need the fakelake binary (`FAKELAKE_BIN` or `./fakelake-*/`), the drift tests need `.venv-evidently`, the Spark test needs `.venv-spark` and Java, the Databricks tests need `databricks-sdk` (a real run only with `DATABRICKS_TESTS=1`), and the statsd test uses `./statsd_exporter-*/`; each is skipped if missing
 - the DAG tests use a temporary `AIRFLOW_HOME` and SQLite, so they never touch `~/airflow` or Postgres
 
 # 13. Troubleshooting
@@ -743,7 +772,9 @@ sudo grafana-cli --homepath /usr/share/grafana --config /etc/grafana/grafana.ini
 | Memory       | SQLite                       |
 | Vector Store | None initially               |
 
-
+# airflow ui
+mdp:1234
+user:admin
 ---------------------------------------------------------
 
 install posgtgresql

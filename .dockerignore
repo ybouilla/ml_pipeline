@@ -30,5 +30,6 @@ alloy_data
 
 # secrets are mounted at runtime, never baked into an image
 monitoring/secrets
+**/.env
 
 imgs

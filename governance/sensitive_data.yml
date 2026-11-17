@@ -132,13 +132,13 @@ datasets:
   - namespace: file://ml_pipelines
     name: lake/clusters/customers.parquet
     layer: export
-    stored_in: [lake volume]
+    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters (SPARK_BACKEND=databricks)"]
     columns: *clustered_columns
 
   - namespace: file://ml_pipelines
     name: lake/clusters/insights
     layer: results
-    stored_in: [lake volume]
+    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters/insights and table workspace.ml_pipelines.customer_insights (SPARK_BACKEND=databricks)"]
     columns: &insight_columns
       customer_id: pseudonymous_id
       cluster: derived_personal

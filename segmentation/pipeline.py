@@ -18,7 +18,8 @@ import json
 import subprocess
 
 from segmentation import quality, warehouse
-from segmentation.config import REPO_ROOT, Paths, default_paths, evidently_python, spark_python
+from segmentation.config import (REPO_ROOT, Paths, default_paths, evidently_python, spark_backend,
+                                 spark_python)
 from segmentation.generate import generate
 
 
@@ -80,8 +81,12 @@ def step_export_clusters(paths: Paths) -> int:
 
 def step_process_clusters(paths: Paths, python: str | None = None) -> None:
     """Run cluster_processing.run in the Spark venv (the DAG does the same with
-    @task.external_python)."""
+    @task.external_python), or on Databricks when SPARK_BACKEND=databricks."""
     files = paths.cluster_files
+    if spark_backend() == "databricks":
+        from segmentation.databricks_job import run as run_on_databricks
+        run_on_databricks(files["input_path"], files["output_dir"])
+        return
     code = "import sys; from segmentation.cluster_processing import run; run(*sys.argv[1:])"
     result = subprocess.run([python or spark_python(), "-c", code, str(REPO_ROOT),
                              files["input_path"], files["output_dir"]],

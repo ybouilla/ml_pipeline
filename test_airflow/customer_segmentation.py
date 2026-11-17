@@ -22,7 +22,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from segmentation.config import default_paths, evidently_python, spark_python  # noqa: E402 (standard library only)
+from segmentation.config import (default_paths, evidently_python, spark_backend,  # noqa: E402 (standard library only)
+                                 spark_python)
 from segmentation.governance import lineage  # noqa: E402 (standard library + PyYAML)
 
 
@@ -54,6 +55,12 @@ def train_clustering():
 def export_clusters():
     from segmentation.pipeline import step_export_clusters
     return step_export_clusters(default_paths())
+
+
+def process_clusters_on_databricks(files):
+    """SPARK_BACKEND=databricks: the Spark step as a serverless Databricks run."""
+    from segmentation.databricks_job import run
+    return run(files["input_path"], files["output_dir"])   # run id + page URL -> XCom
 
 
 def load_cluster_results():
@@ -128,15 +135,23 @@ with DAG(
         from segmentation.drift import compute_drift
         return compute_drift(**files)
 
-    # Spark has its own venv too, and only reads and writes parquet (never DuckDB)
-    @task.external_python(task_id="process_clusters", python=spark_python(), expect_airflow=False,
-                          inlets=lineage("lake/clusters/customers.parquet"),
-                          outlets=lineage("lake/clusters/insights"))
-    def process_clusters(repo_root: str, files: dict) -> None:
-        import sys
-        sys.path.insert(0, repo_root)
-        from segmentation.cluster_processing import run
-        run(repo_root, **files)
+    # Spark only reads and writes parquet (never DuckDB). SPARK_BACKEND picks where it runs.
+    spark_lineage = {"inlets": lineage("lake/clusters/customers.parquet"),
+                     "outlets": lineage("lake/clusters/insights")}
+    if spark_backend() == "databricks":
+        # serverless run on Databricks (databricks-sdk, in Airflow's own environment)
+        def process_clusters(repo_root: str, files: dict):
+            return PythonOperator(task_id="process_clusters", python_callable=process_clusters_on_databricks,
+                                  op_kwargs={"files": files}, **spark_lineage)
+    else:
+        # local Spark in its own venv (it conflicts with Airflow's pins, like Evidently)
+        @task.external_python(task_id="process_clusters", python=spark_python(), expect_airflow=False,
+                              **spark_lineage)
+        def process_clusters(repo_root: str, files: dict) -> None:
+            import sys
+            sys.path.insert(0, repo_root)
+            from segmentation.cluster_processing import run
+            run(repo_root, **files)
 
     steps = [
         PythonOperator(task_id="generate_data", python_callable=generate_data,

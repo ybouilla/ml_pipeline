@@ -85,6 +85,18 @@ def evidently_python() -> str:
     return os.environ.get("EVIDENTLY_PYTHON", str(REPO_ROOT / ".venv-evidently" / "bin" / "python"))
 
 
+SPARK_BACKENDS = ("local", "databricks")
+
+
+def spark_backend() -> str:
+    """Where process_clusters runs: `local` (Spark in .venv-spark, default) or
+    `databricks` (serverless run, see databricks_job.py). Read when the DAG is parsed."""
+    backend = os.environ.get("SPARK_BACKEND", "local").strip().lower()
+    if backend not in SPARK_BACKENDS:
+        raise ValueError(f"SPARK_BACKEND={backend!r}: expected one of {SPARK_BACKENDS}")
+    return backend
+
+
 def spark_python() -> str:
     """Python of the Spark venv (kept apart from Airflow's pins, like Evidently)."""
     return os.environ.get("SPARK_PYTHON", str(REPO_ROOT / ".venv-spark" / "bin" / "python"))
