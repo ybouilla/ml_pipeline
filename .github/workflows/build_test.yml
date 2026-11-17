@@ -212,10 +212,18 @@ jobs:
       - name: Lineage reaches Marquez with the sensitivity classes
         run: |
           set -euo pipefail
-          # `tasks test` sends the START event (Airflow skips the success listener in test mode)
-          docker compose exec -T airflow-scheduler airflow tasks test customer_segmentation generate_data 2026-01-01
+          # A real run: Marquez stores a dataset's columns from the COMPLETE event, which
+          # `airflow tasks test` never sends (Airflow skips the success listener in test mode).
+          docker compose exec -T airflow-scheduler airflow dags unpause customer_segmentation
+          docker compose exec -T airflow-scheduler airflow dags trigger customer_segmentation
           url="http://localhost:5002/api/v1/namespaces/file%3A%2F%2Fml_pipelines/datasets/lake%2Fraw%2Fcustomers_premium.parquet"
-          for _ in $(seq 12); do curl -fsS "$url" -o /tmp/dataset.json && break; sleep 5; done
+          # generate_data is the first task: its COMPLETE event arrives within a few minutes
+          for _ in $(seq 60); do
+            curl -fsS "$url" -o /tmp/dataset.json 2>/dev/null \
+              && python3 -c 'import json,sys; sys.exit(0 if json.load(open("/tmp/dataset.json"))["fields"] else 1)' \
+              && break
+            sleep 5
+          done
           python3 - <<'EOF'
           import json
           fields = {f["name"]: f.get("description") for f in json.load(open("/tmp/dataset.json"))["fields"]}

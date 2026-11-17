@@ -719,7 +719,27 @@ Each task of the DAG declares what it reads and writes (`inlets` / `outlets`, bu
 | Marquez API | [http://localhost:5002/api/v1/namespaces](http://localhost:5002/api/v1/namespaces) |
 | a dataset's columns and classes | `curl "http://localhost:5002/api/v1/namespaces/duckdb%3A%2F%2Fwarehouse/datasets/staging.customers"` |
 
-With Docker compose, Marquez (`marquez-db`, `marquez-api`, `marquez-web`) starts with the stack and Airflow is configured for it. Locally, start Marquez with Docker, install the provider next to Airflow **without** the constraints file (it would downgrade packages MLflow and pydantic need), and point Airflow to it:
+With Docker compose, Marquez (`marquez-db`, `marquez-api`, `marquez-web`) starts with the stack and Airflow is configured for it.
+
+**Without Docker**, `governance/marquez_local/marquez.sh` runs the same three pieces as your user, with no `sudo`, on the same ports. Everything goes to `~/.local/share/marquez` (`MARQUEZ_LOCAL_HOME`), outside the repo.
+
+| Piece | How |
+| ----- | --- |
+| API (`:5002`, admin `:5003`) | `marquez-api-0.50.0.jar` from Maven Central (41 MB, SHA-256 checked), run with Java 17+ and `governance/marquez_local/marquez.yml` |
+| database (`127.0.0.1:5433`) | its own PostgreSQL cluster, created with the system's server binaries (Ubuntu `postgresql` package, version 12+; `PG_BIN` to use others). Port 5433 leaves 5432 to Airflow's Postgres |
+| web UI (`:3001`, optional) | the already-built UI, taken from the official `marquezproject/marquez-web:0.50.0` image without Docker (`fetch_web.py`: Docker Hub's registry over HTTPS, the two needed layers only, about 11 MB, each checked against its SHA-256 digest), served by Node 18 (installed through conda) |
+
+`install-web --build` builds the UI from Marquez's sources instead: about 1 GB of disk while building and about 1.5 GB of free RAM for webpack (it was killed on a WSL with 3.8 GB).
+
+```shell
+bash governance/marquez_local/marquez.sh install        # API + database, once
+bash governance/marquez_local/marquez.sh install-web    # web UI, once (~11 MB download)
+bash governance/marquez_local/marquez.sh start          # then status / stop
+bash governance/marquez_local/marquez.sh uninstall      # deletes ~/.local/share/marquez
+```
+About 300 MB in all (Node 160 MB, API 40 MB, UI 50 MB, database 50 MB). The processes run detached: they keep running after the terminal closes, until `stop` (or WSL shuts down). Logs: `~/.local/share/marquez/logs/` (`api.log`, `postgres.log`, `web.log`). The database listens on 127.0.0.1 only, with Marquez's default `marquez` / `marquez` credentials.
+
+Then, in both cases, install the provider next to Airflow **without** the constraints file (it would downgrade packages MLflow and pydantic need), and point Airflow to Marquez:
 ```shell
 pip install apache-airflow-providers-openlineage==1.9.1 openlineage-python==1.18.0 openlineage-integration-common==1.18.0
 export AIRFLOW__OPENLINEAGE__NAMESPACE=ml_pipelines
@@ -729,7 +749,7 @@ Without a transport, the provider turns itself off; without the provider, the DA
 
 Limits:
 - **Who opened the data is not recorded**: DuckDB files and parquet have no access log. Lineage audits what the pipeline does, not what people read. Access audits need a database that logs access (Postgres with pgaudit, a cloud warehouse).
-- `airflow tasks test` sends only the START event of a run (Airflow skips the success listener in test mode); scheduled runs send START and COMPLETE.
+- `airflow tasks test` sends only the START event of a run (Airflow skips the success listener in test mode); scheduled or triggered runs send START and COMPLETE. Marquez stores a dataset's columns, and draws the job → dataset edges, from the COMPLETE event: after `tasks test` alone, datasets appear without their columns.
 - Marquez's database uses Marquez's default credentials (`marquez` / `marquez`, in its image's configuration). It is not exposed outside the compose network; change it with a custom `MARQUEZ_CONFIG` before any shared deployment.
 
 # 12. Tests and CI
