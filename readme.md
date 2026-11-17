@@ -217,6 +217,7 @@ airflow db migrate
 airflow scheduler
 ```
 
+![airflow_img](./imgs/airflow_ui.png)
 ### 5.3 The `customer_segmentation` DAG
 
 `test_airflow/customer_segmentation.py`, `@daily`, one active run at a time (DuckDB has a single writer):
@@ -336,6 +337,7 @@ process_clusters ─▶ one-time serverless run of a script generated from clust
 - Free Edition: serverless only, at most 5 concurrent tasks, a daily compute quota (exceeding it stops compute for the day), and **no commercial use**. The customers' data leaves your machine: the inventory (`governance/sensitive_data.yml`) lists the volume and the table as storage locations.
 - Tests: `tests/segmentation/test_databricks_job.py` uses a mocked workspace; a real run is opt-in: `DATABRICKS_TESTS=1 pytest tests/segmentation/test_databricks_job.py`.
 
+![img_databrick](./imgs/databricks2.png)
 # 6. Reports and MLflow
 
 ### 6.1 Reports
@@ -711,6 +713,7 @@ python -m segmentation.governance     # every column per class, then the policy 
 
 ### 11.2 Lineage in Marquez
 
+![img_marquze](./imgs/Marquez_data_lineage.png)
 Each task of the DAG declares what it reads and writes (`inlets` / `outlets`, built by `segmentation.governance.lineage()` from the inventory). Airflow's OpenLineage provider sends them to Marquez at every task run, with each column's class as its schema description (`direct_identifier [PII]`) and a `sensitiveData` facet (layer, classes, `stored_in`).
 
 | What | Where |
