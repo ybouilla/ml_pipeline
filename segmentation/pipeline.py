@@ -70,6 +70,107 @@ def step_train(paths: Paths, log_to_mlflow: bool = True, **search_kwargs) -> dic
                                 **search_kwargs)
 
 
+# ---------- model lifecycle: score with the champion, retrain, promote, roll back ----------
+
+def step_score(paths: Paths, mlflow_uri: str | None = None, **search_kwargs) -> dict:
+    """Daily: assign clusters with the registry's champion (registry.py), write
+    mart.customer_clusters and mart.cluster_profiles, and log a scoring run to MLflow.
+    Without a champion yet (first run), train one and promote it."""
+    from datetime import datetime, timezone
+
+    import pandas as pd
+
+    from segmentation import registry
+    from segmentation.train import TRAINING_QUERY, ensure_experiment, train_model
+
+    with warehouse.connect(paths.warehouse) as con:
+        data = con.execute(TRAINING_QUERY).df()
+        X = registry.features_frame(data)
+        champion = registry.get_version(registry.CHAMPION, mlflow_uri)
+        bootstrapped = champion is None
+        if bootstrapped:
+            result, out = train_model(data, mlflow_uri=mlflow_uri,
+                                      report_path=paths.reports_dir / "segmentation_report.html", **search_kwargs)
+            version = registry.register(out["mlflow_run_id"], out["model_uri"], X, result.labels,
+                                        out["algorithm"], mlflow_uri)
+            registry.promote(version, "first model", mlflow_uri)
+            champion = registry.get_version(registry.CHAMPION, mlflow_uri)
+
+        metrics = registry.evaluate(champion, X, data["segment"].to_numpy())
+        labels = champion.predict(X)
+
+        import mlflow
+        ensure_experiment(mlflow_uri or registry.default_mlflow_uri())
+        with mlflow.start_run(tags={"run_type": "scoring", "model_version": str(champion.version)}) as run:
+            mlflow.log_params({"model_version": champion.version, "algorithm": champion.algorithm})
+            mlflow.log_metrics({k: v for k, v in metrics.items()
+                                if isinstance(v, (int, float)) and k not in ("version",)})
+            run_id = run.info.run_id
+
+        warehouse.write_table(con, "mart.customer_clusters", pd.DataFrame({
+            "customer_id": data["customer_id"],
+            "cluster": labels,
+            "algorithm": champion.algorithm,
+            "mlflow_run_id": run_id,
+            "model_version": champion.version,
+            "scored_at": datetime.now(timezone.utc),
+        }))
+        warehouse.run_sql_file(con, "mart_cluster_profiles.sql")
+    return {**{k: v for k, v in metrics.items() if k != "version"}, "model_version": champion.version,
+            "mlflow_run_id": run_id, "bootstrapped": bootstrapped}
+
+
+def step_load_snapshot(paths: Paths):
+    """Features of the last daily run (lake/drift/current.parquet) + the true segment
+    (from the raw files, customer_id and segment only). No DuckDB: the retrain DAG
+    reads while the daily DAG may hold the warehouse."""
+    import pandas as pd
+
+    features = pd.read_parquet(paths.drift_files["current_path"])
+    segments = pd.concat([pd.read_parquet(f, columns=["customer_id", "segment"])
+                          for f in sorted(paths.raw_dir.glob("*.parquet"))])
+    segments = segments.drop_duplicates("customer_id")
+    return features.merge(segments, on="customer_id", how="left").sort_values("customer_id", ignore_index=True)
+
+
+def step_train_challenger(paths: Paths, mlflow_uri: str | None = None, **search_kwargs) -> dict:
+    """Retrain: model search on the last snapshot, registered as a new version (challenger)."""
+    from segmentation import registry
+    from segmentation.train import train_model
+
+    data = step_load_snapshot(paths)
+    result, out = train_model(data, mlflow_uri=mlflow_uri,
+                              report_path=paths.reports_dir / "segmentation_report.html", **search_kwargs)
+    version = registry.register(out["mlflow_run_id"], out["model_uri"], registry.features_frame(data), result.labels,
+                                out["algorithm"], mlflow_uri)
+    return {"version": version, "mlflow_run_id": out["mlflow_run_id"], "algorithm": out["algorithm"],
+            "n_clusters": out["n_clusters"], "silhouette": out["silhouette"]}
+
+
+def step_compare(paths: Paths, challenger_version: int, mlflow_uri: str | None = None) -> dict:
+    """Challenger vs champion on the same data; the decision is logged to the challenger's run."""
+    import mlflow
+
+    from segmentation import registry
+
+    data = step_load_snapshot(paths)
+    X, segments = registry.features_frame(data), data["segment"].to_numpy()
+    challenger = registry.get_version(challenger_version, mlflow_uri)
+    champion = registry.get_version(registry.CHAMPION, mlflow_uri)
+    ev_challenger = registry.evaluate(challenger, X, segments)
+    ev_champion = registry.evaluate(champion, X, segments) if champion else None
+    promote, reason = registry.decide(ev_challenger, ev_champion)
+    with mlflow.start_run(run_id=challenger.run_id):
+        mlflow.log_metrics({f"compare.challenger.{k}": v for k, v in ev_challenger.items()
+                            if isinstance(v, float)})
+        if ev_champion:
+            mlflow.log_metrics({f"compare.champion.{k}": v for k, v in ev_champion.items() if isinstance(v, float)})
+        mlflow.set_tags({"promotion_decision": "promote" if promote else "keep champion",
+                         "promotion_reason": reason,
+                         "compared_with_version": str(champion.version) if champion else ""})
+    return {"challenger": ev_challenger, "champion": ev_champion, "promote": promote, "reason": reason}
+
+
 def step_export_clusters(paths: Paths) -> int:
     """Snapshot the clustered customers to parquet, the input of the Spark job
     (Spark never opens DuckDB: it has a single writer)."""

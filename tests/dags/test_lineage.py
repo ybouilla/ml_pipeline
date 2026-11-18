@@ -15,7 +15,7 @@ EXPECTED = {   # task_id: (inlets, outlets)
     "load_raw": (RAW_FILES, RAW_TABLES),
     "staging_and_quality": (RAW_TABLES, {"staging.customers"}),
     "build_features": ({"staging.customers"}, {"mart.customer_features", "lake/drift/current.parquet"}),
-    "train_clustering": ({"mart.customer_features", "staging.customers"},
+    "score_clusters": ({"mart.customer_features", "staging.customers"},
                          {"mart.customer_clusters", "mart.cluster_profiles"}),
     "detect_drift": ({"lake/drift/current.parquet", "drift_reference/customer_features.parquet"}, set()),
     "export_clusters": ({"mart.customer_clusters", "mart.customer_features"},

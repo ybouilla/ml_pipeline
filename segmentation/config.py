@@ -102,5 +102,11 @@ def spark_python() -> str:
     return os.environ.get("SPARK_PYTHON", str(REPO_ROOT / ".venv-spark" / "bin" / "python"))
 
 
+def mlflow_artifact_root() -> Path:
+    """Where a new MLflow experiment stores its artifacts when the tracking URI is not a
+    server (a server stores them itself). MLFLOW_ARTIFACT_ROOT overrides it (tests)."""
+    return Path(os.environ.get("MLFLOW_ARTIFACT_ROOT", REPO_ROOT / "mlruns"))
+
+
 def default_mlflow_uri() -> str:
     return os.environ.get("MLFLOW_TRACKING_URI", f"sqlite:///{REPO_ROOT / 'mlflow.db'}")
