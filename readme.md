@@ -424,6 +424,16 @@ Per feature, Evidently computes the Wasserstein distance (normed by the referenc
 
 With `--drift 0.3`: spend 0.30, orders 0.34, age and recency 0 → drift share 0.5, alert fires. The clustering still finds the 4 segments (ARI 1.0): the drift moves all segments together, so it shows in the drift check, not in the clustering metrics.
 
+
+## Production model lifecyvle. Corrective actions: how one should act in case of detected data drift (human control necessary)
+
+1. Data drift scenario: the champion serves, drift arrives, the challenger is trained, both are compared, the challenger is promoted, and then the rollback puts version 1 back.
+2. No-drift scenario: the real run of 18 Nov, where the champion was kept, followed by the manual promotion and the rollback. Since no data drift was detected, the champion model remained in production while a new challenger was trained. The challenger was then manually promoted, followed by a rollback to the previous model version.
+
+Below, this animation explains how model is replaced using model registry (MLflow), using **promotion** and **rollback**. 
+
+![prod_model_lifecycle](./imgs/champion_rollback.gif)
+
 # 8. Monitoring: statsd, Prometheus, Grafana
 
 Pipeline: `Airflow --(statsd, UDP :8125)--> statsd_exporter --(:9102/metrics)--> Prometheus (:9090) --> Grafana (:3000)`
