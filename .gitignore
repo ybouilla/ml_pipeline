@@ -32,3 +32,6 @@ loki_data/
 alloy_data/
 prometheus-*/*
 !prometheus-*/prometheus.yml
+
+# documentation site build (mkdocs build)
+site/
