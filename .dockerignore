@@ -9,6 +9,7 @@
 # environments and runtime data (~1 GB for the Evidently venv alone)
 .venv
 .venv-evidently
+.venv-spark
 lake
 mlruns
 mlflow.db
@@ -29,5 +30,6 @@ alloy_data
 
 # secrets are mounted at runtime, never baked into an image
 monitoring/secrets
+**/.env
 
 imgs

@@ -93,7 +93,8 @@ def test_loki_rules_only_use_labels_created_by_alloy():
     alloy = (MONITORING / "alloy" / "config.alloy").read_text()
     created = set(re.findall(r'target_label\s*=\s*"(\w+)"', alloy)) \
         | set(re.findall(r"(\w+)\s*=\s*\"airflow-[\w-]+\"", alloy)) \
-        | {"level"}   # stage.labels on the Airflow line format
+        | set(re.findall(r'stage\.labels\s*\{\s*values\s*=\s*\{\s*(\w+)\s*=', alloy))
+    assert {"level", "spark_level"} <= created
     for rule in _loki_rules():
         selectors = re.findall(r"\{([^}]*)\}", rule["expr"])
         used = {m for s in selectors for m in re.findall(r"(\w+)\s*=~?", s)}
@@ -101,11 +102,45 @@ def test_loki_rules_only_use_labels_created_by_alloy():
         assert rule["labels"]["severity"] in {"critical", "warning", "info"}
 
 
+def _alloy_regex(group):
+    """The stage.regex expression of config.alloy that captures `group`, as a Python regex."""
+    alloy = (MONITORING / "alloy" / "config.alloy").read_text()
+    for raw in re.findall(r'expression\s*=\s*"((?:[^"\\]|\\.)*)"', alloy):
+        expression = json.loads(f'"{raw}"')   # Alloy and JSON strings escape the same way here
+        if f"(?P<{group}>" in expression:
+            return re.compile(expression)
+    raise AssertionError(f"no stage.regex captures {group}")
+
+
+@pytest.mark.parametrize("line, expected", [
+    # Spark through Airflow's subprocess logging (format seen in a real process_clusters run)
+    ("[2026-11-10T23:10:09.872+0100] {process_utils.py:191} INFO - 26/11/10 23:10:09 WARN Utils: "
+     "Your hostname resolves to a loopback address", "WARN"),
+    ("[2026-11-10T23:10:12.001+0100] {process_utils.py:191} INFO - 26/11/10 23:10:12 ERROR Executor: "
+     "Exception in task 0.0", "ERROR"),
+    # not Spark: no spark_level
+    ("[2026-11-10T23:10:05.443+0100] {taskinstance.py:2306} INFO - Starting attempt 1 of 2", None),
+    ("[2026-11-10T23:10:08.005+0100] {process_utils.py:191} INFO - WARNING: Using incubator modules", None),
+])
+def test_alloy_extracts_the_spark_level(line, expected):
+    match = _alloy_regex("spark_level").match(line)
+    assert (match and match["spark_level"]) == expected
+
+
 def test_logs_dashboard_uses_provisioned_loki():
     loki_uids = {ds["uid"] for ds in load_yaml(PROVISIONING / "datasources" / "loki.yml")["datasources"]}
     dashboard = json.loads((ROOT / "grafana_dashboards" / "airflow_logs.json").read_text())
     used = {t["datasource"]["uid"] for p in dashboard["panels"] for t in p["targets"]}
     assert used == loki_uids
+
+
+def test_spark_dashboard_uses_provisioned_datasources():
+    uids = {ds["type"]: ds["uid"] for f in (PROVISIONING / "datasources").glob("*.yml")
+            for ds in load_yaml(f)["datasources"]}
+    dashboard = json.loads((ROOT / "grafana_dashboards" / "spark_cluster_processing.json").read_text())
+    for panel in dashboard["panels"]:
+        for target in panel["targets"]:
+            assert target["datasource"]["uid"] == uids[target["datasource"]["type"]], panel["title"]
 
 
 def test_grafana_policy_receiver_exists():

@@ -1,0 +1,40 @@
+# Marquez API configuration for the local, Docker-free setup (governance/marquez_local/marquez.sh).
+# Same ports as the Docker compose stack on the host, so Airflow's OpenLineage
+# settings (readme, 11.2) work with either:
+#   API 5002, admin 5003 (/healthcheck), database 5433 (5432: Airflow's local Postgres)
+server:
+  applicationConnectors:
+    - type: http
+      bindHost: 127.0.0.1
+      port: 5002
+      httpCompliance: RFC7230_LEGACY
+  adminConnectors:
+    - type: http
+      bindHost: 127.0.0.1
+      port: 5003
+
+db:
+  driverClass: org.postgresql.Driver
+  url: jdbc:postgresql://127.0.0.1:5433/marquez
+  user: marquez
+  # Local only: Postgres listens on 127.0.0.1. Change it (and in marquez.sh) before sharing the machine.
+  password: marquez
+
+migrateOnStartup: true
+
+graphql:
+  enabled: true
+
+logging:
+  level: INFO
+  appenders:
+    - type: console
+
+search:
+  enabled: false     # no OpenSearch: search by name still works in the UI
+
+tags:
+  - name: PII
+    description: Personally identifiable information
+  - name: SENSITIVE
+    description: Contains sensitive information

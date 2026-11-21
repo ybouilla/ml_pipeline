@@ -63,13 +63,23 @@ jobs:
           echo "FAKELAKE_BIN=$BIN/fakelake" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: uv pip install duckdb scikit-learn pandas pyarrow pyyaml plotly pytest
+        run: uv pip install duckdb scikit-learn pandas pyarrow pyyaml plotly pytest databricks-sdk==0.102.0
 
       # same layout as locally: Evidently in its own venv (conflicts with Airflow's pins)
       - name: Create the Evidently venv
         run: |
           uv venv .venv-evidently --python "$PYTHON_VERSION"
           uv pip install --python .venv-evidently/bin/python -r requirements-evidently.txt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Create the Spark venv
+        run: |
+          uv venv .venv-spark --python "$PYTHON_VERSION"
+          uv pip install --python .venv-spark/bin/python -r requirements-spark.txt
 
       - name: Test segmentation (unit + end-to-end on small Fakelake data)
         run: pytest tests/segmentation -v
@@ -153,7 +163,7 @@ jobs:
         run: |
           set -euo pipefail
           CONSTRAINTS="https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
-          uv pip install "apache-airflow[statsd,postgres]==${AIRFLOW_VERSION}" pytest --constraint "$CONSTRAINTS"
+          uv pip install "apache-airflow[statsd,postgres,openlineage]==${AIRFLOW_VERSION}" pytest --constraint "$CONSTRAINTS"
       - name: Test DAGs
         run: pytest tests/dags -v
 
@@ -191,11 +201,35 @@ jobs:
           check http://localhost:3000/api/health      # Grafana
           check http://localhost:3100/ready           # Loki
           check http://localhost:12345/-/ready        # Alloy
+          check http://localhost:5003/healthcheck     # Marquez API (admin port)
+          check http://localhost:3001                 # Marquez web UI
           # Loki loaded the LogQL alert rules
           curl -fsS http://localhost:3100/prometheus/api/v1/rules | grep -q SegmentationDataQualityFailed
           # the segmentation DAG imports without errors inside the image
           docker compose exec -T airflow-scheduler airflow dags list-import-errors | tee /tmp/errors
           ! grep -q customer_segmentation /tmp/errors
+
+      - name: Lineage reaches Marquez with the sensitivity classes
+        run: |
+          set -euo pipefail
+          # A real run: Marquez stores a dataset's columns from the COMPLETE event, which
+          # `airflow tasks test` never sends (Airflow skips the success listener in test mode).
+          docker compose exec -T airflow-scheduler airflow dags unpause customer_segmentation
+          docker compose exec -T airflow-scheduler airflow dags trigger customer_segmentation
+          url="http://localhost:5002/api/v1/namespaces/file%3A%2F%2Fml_pipelines/datasets/lake%2Fraw%2Fcustomers_premium.parquet"
+          # generate_data is the first task: its COMPLETE event arrives within a few minutes
+          for _ in $(seq 60); do
+            curl -fsS "$url" -o /tmp/dataset.json 2>/dev/null \
+              && python3 -c 'import json,sys; sys.exit(0 if json.load(open("/tmp/dataset.json"))["fields"] else 1)' \
+              && break
+            sleep 5
+          done
+          python3 - <<'EOF'
+          import json
+          fields = {f["name"]: f.get("description") for f in json.load(open("/tmp/dataset.json"))["fields"]}
+          print(fields)
+          assert fields["email"] == "direct_identifier [PII]", fields
+          EOF
 
       - name: Stop the stack
         if: always()

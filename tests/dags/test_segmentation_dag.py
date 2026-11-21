@@ -8,8 +8,12 @@ def test_segmentation_dag_task_order(dagbag):
     downstream = {
         **{up: {down} for up, down in zip(chain, chain[1:])},
         "build_features": {"train_clustering", "detect_drift"},
-        "train_clustering": {"emit_metrics", "log_reports"},
+        "train_clustering": {"emit_metrics", "log_reports", "export_clusters"},
         "detect_drift": {"emit_metrics", "log_reports"},
+        "export_clusters": {"process_clusters"},
+        "process_clusters": {"load_cluster_results"},
+        "load_cluster_results": {"report_insights"},
+        "report_insights": set(),
         "emit_metrics": set(),
         "log_reports": set(),
     }
@@ -22,6 +26,11 @@ def test_segmentation_dag_task_order(dagbag):
 def test_drift_runs_in_the_evidently_venv(dagbag):
     task = dagbag.dags["customer_segmentation"].get_task("detect_drift")
     assert task.python.endswith(".venv-evidently/bin/python")
+
+
+def test_cluster_processing_runs_in_the_spark_venv(dagbag):
+    task = dagbag.dags["customer_segmentation"].get_task("process_clusters")
+    assert task.python.endswith(".venv-spark/bin/python")
 
 
 def test_drift_param_defaults_to_no_drift(dagbag):

@@ -13,18 +13,19 @@ def run(tmp_path_factory):
         find_fakelake()
     except FileNotFoundError:
         pytest.skip("fakelake binary not found (set FAKELAKE_BIN)")
-    paths = Paths(tmp_path_factory.mktemp("lake"))
+    lake = tmp_path_factory.mktemp("lake")
+    paths = Paths(lake, reference=lake / "reference.parquet")
     metrics = pipeline.run_all(paths, rows=400, log_to_mlflow=False, check_drift=False,
-                               k_range=range(2, 7))
+                               process_clusters=False, k_range=range(2, 7))
     return paths, metrics
 
 
 def test_reports_and_drift_snapshots_are_written(run):
     paths, _ = run
     assert (paths.reports_dir / "segmentation_report.html").stat().st_size > 0
-    # first run: the current features also become the drift reference
-    for key in ("current_path", "reference_path"):
-        assert Path(paths.drift_files[key]).exists()
+    assert Path(paths.drift_files["current_path"]).exists()
+    # the reference is versioned with DVC: a run never creates or replaces it
+    assert not Path(paths.drift_files["reference_path"]).exists()
 
 
 def test_recovers_the_fakelake_segments(run):

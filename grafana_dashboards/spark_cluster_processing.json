@@ -1,0 +1,129 @@
+{
+  "uid": "spark-cluster-processing",
+  "title": "Spark cluster processing",
+  "description": "Per-cluster Spark job of the customer_segmentation DAG: results check, task durations and outcomes, Spark log lines (spark_level, from Alloy).",
+  "tags": ["airflow", "spark", "segmentation"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "time": { "from": "now-7d", "to": "now" },
+  "refresh": "1m",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Customers processed (last run)",
+      "description": "Rows of mart.customer_insights",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "airflow_segmentation_insights_customers", "instant": true }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "noValue": "no run yet" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Customers off (last run)",
+      "description": "Clustered customers (noise excluded) without exactly one Spark row: > 0 lost, < 0 duplicated. Alert: SegmentationInsightsIncomplete",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "abs(airflow_segmentation_insights_missing)", "instant": true }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "no run yet",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Clusters / left out as noise (last run)",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "airflow_segmentation_insights_clusters", "instant": true, "legendFormat": "clusters" },
+        { "refId": "B", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "airflow_segmentation_insights_left_out", "instant": true, "legendFormat": "left out" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "noValue": "no run yet" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none", "textMode": "value_and_name" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Max atypicality (last run)",
+      "description": "Largest robust z-score of a customer inside its cluster",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "airflow_segmentation_insights_max_atypicality", "instant": true }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none", "decimals": 2, "noValue": "no run yet" }, "overrides": [] },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none" }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Average task duration (runs of the last hour)",
+      "description": "Alert SparkJobSlow: a process_clusters run over 10 minutes",
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "increase(airflow_task_duration_sum{dag_id=\"customer_segmentation\", task_id=~\"export_clusters|process_clusters|load_cluster_results|report_insights\"}[1h]) / increase(airflow_task_duration_count{dag_id=\"customer_segmentation\", task_id=~\"export_clusters|process_clusters|load_cluster_results|report_insights\"}[1h])",
+          "legendFormat": "{{task_id}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "points", "pointSize": 6 } }, "overrides": [] }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Task outcomes",
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus-airflow" },
+          "expr": "sum by (task_id, state) (increase(airflow_ti_finish{dag_id=\"customer_segmentation\", task_id=~\"export_clusters|process_clusters|load_cluster_results|report_insights\"}[$__rate_interval]))",
+          "legendFormat": "{{task_id}} {{state}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 60, "stacking": { "mode": "normal" } } }, "overrides": [] }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Spark log lines per level",
+      "description": "Spark's own level (spark_level label, set by Alloy). Alert: SparkErrorLogs",
+      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 7 },
+      "datasource": { "type": "loki", "uid": "loki-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "loki", "uid": "loki-airflow" },
+          "expr": "sum by (spark_level) (count_over_time({job=\"airflow-tasks\", dag_id=\"customer_segmentation\", spark_level=~\".+\"} [$__auto]))",
+          "legendFormat": "{{spark_level}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 60, "stacking": { "mode": "normal" } } }, "overrides": [] }
+    },
+    {
+      "id": 8,
+      "type": "logs",
+      "title": "Spark WARN / ERROR lines",
+      "gridPos": { "x": 0, "y": 20, "w": 24, "h": 12 },
+      "datasource": { "type": "loki", "uid": "loki-airflow" },
+      "targets": [
+        { "refId": "A", "datasource": { "type": "loki", "uid": "loki-airflow" },
+          "expr": "{job=\"airflow-tasks\", dag_id=\"customer_segmentation\", spark_level=~\"WARN|ERROR|FATAL\"}" }
+      ],
+      "options": { "showTime": true, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true }
+    }
+  ]
+}

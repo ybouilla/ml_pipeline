@@ -1,12 +1,19 @@
-"""Plotly HTML report of one clustering run (logged to MLflow by train.py).
+"""Plotly HTML reports of one run (logged to MLflow).
 
-One self-contained HTML file (plotly.js is embedded, so it opens offline and
-in the MLflow artifact viewer) with:
+Self-contained HTML files (plotly.js is embedded, so they open offline and in
+the MLflow artifact viewer).
+
+build_report, after the clustering (train.py):
   - customers projected to 2D (PCA of the scaled features), coloured by cluster
   - cluster x true segment counts: what the adjusted Rand index summarises
   - cluster profiles: average features per cluster
   - feature distributions per cluster
   - the model search: selection score of every trial
+
+build_insights_report, after the per-cluster Spark job:
+  - annual spend by percentile inside each cluster
+  - atypicality per cluster
+  - the most atypical customers of each cluster
 """
 import html
 
@@ -98,18 +105,69 @@ def search_figure(trials: pd.DataFrame) -> go.Figure:
     return fig
 
 
+def spend_percentile_figure(data: pd.DataFrame) -> go.Figure:
+    """Annual spend against its percentile inside the cluster: one curve per cluster."""
+    df = data.assign(cluster=_cluster_names(data["cluster"]).values)
+    fig = px.scatter(df, x="spend_percentile", y="annual_spend", color="cluster",
+                     hover_data=["customer_id"],
+                     category_orders={"cluster": sorted(df["cluster"].unique())},
+                     labels={"spend_percentile": "spend percentile inside the cluster",
+                             "annual_spend": "annual spend"},
+                     title="Annual spend by percentile inside each cluster")
+    fig.update_traces(marker_size=3)
+    return fig
+
+
+def atypicality_figure(data: pd.DataFrame) -> go.Figure:
+    df = data.assign(cluster=_cluster_names(data["cluster"]).values)
+    return px.box(df, x="cluster", y="atypicality", color="cluster", points=False,
+                  category_orders={"cluster": sorted(df["cluster"].unique())},
+                  title="Atypicality per cluster (largest robust z-score over the features)")
+
+
+def atypical_customers_figure(data: pd.DataFrame, n: int = 5) -> go.Figure:
+    """Per cluster: atypicality is relative to the cluster, and a global top n
+    can come from a single cluster."""
+    top = (data.sort_values("atypicality", ascending=False).groupby("cluster").head(n)
+               .sort_values(["cluster", "atypicality"], ascending=[True, False]))
+    columns = ["customer_id", "cluster", "atypicality", "spend_percentile", *FEATURES]
+    fig = go.Figure(go.Table(
+        header={"values": columns, "align": "left"},
+        cells={"values": [top[c].round(2) for c in columns], "align": "left"},
+    ))
+    fig.update_layout(title=f"The {n} most atypical customers of each cluster", height=650)
+    return fig
+
+
+def build_insights_report(data: pd.DataFrame, left_out: int) -> str:
+    """Return the report of the per-cluster Spark job as a standalone HTML string.
+
+    data: mart.customer_insights rows + the features of mart.clustered_customers.
+    left_out: customers without insights (DBSCAN noise)."""
+    metrics = {"customers": len(data), "clusters": data["cluster"].nunique(),
+               "left out (noise)": left_out}
+    return _page("Cluster insights report", metrics, [
+        spend_percentile_figure(data),
+        atypicality_figure(data),
+        atypical_customers_figure(data),
+    ])
+
+
 def build_report(data: pd.DataFrame, labels, X_scaled: np.ndarray, trials: pd.DataFrame,
                  metrics: dict) -> str:
     """Return the report as a standalone HTML string.
 
     data: mart.customer_features rows + the `segment` ground-truth column."""
-    figures = [
+    return _page("Customer segmentation report", metrics, [
         projection_figure(X_scaled, labels, data["segment"].values),
         contingency_figure(labels, data["segment"].values, metrics["adjusted_rand_index"]),
         profile_figure(data, labels),
         distributions_figure(data, labels),
         search_figure(trials),
-    ]
+    ])
+
+
+def _page(title: str, metrics: dict, figures: list[go.Figure]) -> str:
     summary = "".join(
         f"<tr><th>{html.escape(k)}</th><td>{v:.4g}</td></tr>" if isinstance(v, float)
         else f"<tr><th>{html.escape(k)}</th><td>{html.escape(str(v))}</td></tr>"
@@ -119,14 +177,14 @@ def build_report(data: pd.DataFrame, labels, X_scaled: np.ndarray, trials: pd.Da
         fig.to_html(full_html=False, include_plotlyjs=(i == 0)) for i, fig in enumerate(figures)
     )
     return f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Customer segmentation report</title>
+<html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
 <style>
   body {{ font-family: system-ui, sans-serif; margin: 24px; color: #222; background: #fff; }}
   table {{ border-collapse: collapse; margin-bottom: 24px; }}
   th, td {{ padding: 4px 12px; border-bottom: 1px solid #ddd; text-align: left; }}
 </style></head>
 <body>
-<h1>Customer segmentation report</h1>
+<h1>{html.escape(title)}</h1>
 <table>{summary}</table>
 {charts}
 </body></html>"""
