@@ -1,6 +1,10 @@
-"""Customer segmentation: Fakelake -> DuckDB (raw -> staging -> mart) -> auto-clustering
--> per-cluster processing with Spark, plus a data drift check of the features against
-a reference snapshot.
+"""Customer segmentation: Fakelake -> DuckDB (raw -> staging -> mart) -> clusters from
+the champion model (MLflow registry) -> per-cluster processing with Spark, plus a data
+drift check of the features against a reference snapshot.
+
+Models are trained by the retrain_segmentation DAG (every 3 days) and rolled back by
+rollback_segmentation; this DAG only scores with the current champion (the first run,
+with no champion yet, trains one).
 
 The logic lives in the `segmentation` package (repo root); this DAG only
 orchestrates it. Heavy imports (duckdb, sklearn, mlflow) happen inside the
@@ -47,9 +51,9 @@ def build_features():
     return step_features(default_paths())
 
 
-def train_clustering():
-    from segmentation.pipeline import step_train
-    return step_train(default_paths())   # metrics dict -> XCom
+def score_clusters():
+    from segmentation.pipeline import step_score
+    return step_score(default_paths())   # metrics of the champion on today's data -> XCom
 
 
 def export_clusters():
@@ -79,16 +83,16 @@ def load_cluster_results():
 
 def report_insights(ti):
     from segmentation.pipeline import step_insights_report
-    return step_insights_report(default_paths(), ti.xcom_pull(task_ids="train_clustering")["mlflow_run_id"])
+    return step_insights_report(default_paths(), ti.xcom_pull(task_ids="score_clusters")["mlflow_run_id"])
 
 
 def emit_metrics(ti):
     """Send clustering quality and drift to statsd -> Prometheus (airflow_segmentation_*)."""
     from airflow.stats import Stats
 
-    metrics = ti.xcom_pull(task_ids="train_clustering")
+    metrics = ti.xcom_pull(task_ids="score_clusters")
     for name in ("silhouette", "adjusted_rand_index", "davies_bouldin", "n_clusters",
-                 "noise_fraction", "n_customers"):
+                 "noise_fraction", "n_customers", "model_version"):
         if metrics.get(name) is not None:
             Stats.gauge(f"segmentation.{name}", metrics[name])
 
@@ -99,10 +103,9 @@ def emit_metrics(ti):
 
 
 def log_reports(ti):
-    """Attach the drift metrics and the Evidently report to the MLflow training run
-    (the Plotly cluster report is logged by train_clustering)."""
+    """Attach the drift metrics and the Evidently report to the MLflow scoring run."""
     from segmentation.pipeline import step_log_drift
-    step_log_drift(ti.xcom_pull(task_ids="train_clustering")["mlflow_run_id"],
+    step_log_drift(ti.xcom_pull(task_ids="score_clusters")["mlflow_run_id"],
                    ti.xcom_pull(task_ids="detect_drift"))
 
 
@@ -167,8 +170,8 @@ with DAG(
     for upstream, downstream in zip(steps, steps[1:]):
         upstream >> downstream
 
-    # drift only reads the parquet snapshot: it runs while training holds DuckDB
-    analysis = [PythonOperator(task_id="train_clustering", python_callable=train_clustering,
+    # drift only reads the parquet snapshot: it runs while scoring holds DuckDB
+    analysis = [PythonOperator(task_id="score_clusters", python_callable=score_clusters,
                                inlets=lineage("mart.customer_features", "staging.customers"),
                                outlets=lineage("mart.customer_clusters", "mart.cluster_profiles")),
                 detect_drift(str(REPO_ROOT), default_paths().drift_files)]

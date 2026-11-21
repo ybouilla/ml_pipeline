@@ -227,12 +227,14 @@ airflow dags trigger customer_segmentation
 airflow dags trigger customer_segmentation --conf '{"drift": 0.3}'
 ```
 ```
-generate_data → load_raw → staging_and_quality → build_features ┬→ train_clustering ┬→ emit_metrics
-                                                                └→ detect_drift     ┴→ log_reports
+generate_data → load_raw → staging_and_quality → build_features ┬→ score_clusters ┬→ emit_metrics
+                                                                └→ detect_drift   ┴→ log_reports
 
-train_clustering → export_clusters → process_clusters (Spark) → load_cluster_results → report_insights
+score_clusters → export_clusters → process_clusters (Spark) → load_cluster_results → report_insights
 ```
-`process_clusters` runs `process_cluster` of `segmentation/cluster_processing.py` once per cluster (`groupBy("cluster").applyInPandas(...)`): change that function and `SCHEMA` to process the clusters differently. Spark only reads and writes parquet in `lake/clusters/`, never DuckDB (single writer). A cluster is handled by one task and must fit in its memory. Cluster ids are not stable between runs, so logic meant for one business segment first needs a cluster → segment mapping.
+`process_clusters` runs `process_cluster` of `segmentation/cluster_processing.py` once per cluster (`groupBy("cluster").applyInPandas(...)`): change that function and `SCHEMA` to process the clusters differently. Spark only reads and writes parquet in `lake/clusters/`, never DuckDB (single writer). A cluster is handled by one task and must fit in its memory. Cluster numbers stay the same across retrains and rollbacks (matched by closest centers, see 6.3), but a business name per cluster ("premium"...) still needs a cluster → segment mapping.
+
+`score_clusters` uses the champion model of the MLflow registry; training, promotion and rollback are separate DAGs (see [6.3](#63-model-registry-retraining-promotion-and-rollback)).
 
 `emit_metrics` sends `segmentation.silhouette`, `segmentation.adjusted_rand_index`, `segmentation.drift_share`... to statsd, visible in Prometheus as `airflow_segmentation_*` (per-feature drift: `airflow_segmentation_feature_drift{feature=...}`).
 
@@ -372,6 +374,35 @@ rm -rf ./mlruns ./mlflow.db
 ```
 `test_mlflow.py` is a standalone MLflow example script (it trains and registers a model when run, so it is not collected by pytest).
 
+### 6.3 Model registry: retraining, promotion and rollback
+
+The daily DAG does not train: it scores customers with the **champion**, a version of the registered MLflow model `customer_segmentation` (`segmentation/registry.py`). Models are trained by a second DAG and rolled back by a third.
+
+| DAG | Schedule | What it does |
+| --- | -------- | ------------ |
+| `customer_segmentation` | `@daily` | `score_clusters` assigns clusters with the champion and logs a *scoring* run (champion's silhouette, ARI... on today's data). The first run, with no champion yet, trains one and promotes it |
+| `retrain_segmentation` | every 3 days | `train_challenger` (48-trial search on the last snapshot, `lake/drift/current.parquet`, registered as a new version) → `compare_models` (challenger and champion on the same data) → `should_promote` → `promote_challenger` |
+| `rollback_segmentation` | manual | moves `champion` back to `previous`, or to the version given in `--conf '{"version": N}'` |
+
+- **Aliases**: `champion` is in production, `previous` is the champion before the last change. Promotion and rollback only move aliases: nothing is deleted or retrained, and a second rollback undoes the first.
+- **Promotion rule** (`registry.decide`): the challenger must score above the quality floor (silhouette ≥ 0.4, as the `SegmentationQualityLow` alert) and beat the champion's score, silhouette × (1 − noise), by more than 0.01 on the same data. The decision, its reason and both models' metrics are logged to the challenger's MLflow run (tags `promotion_decision`, `promotion_reason`). On unchanged data, the challenger finds the same clusters and the champion stays.
+- **Cluster numbers stay stable**: a new version numbers its clusters like the champion's, matched by closest centers (one-to-one, in units of each feature's standard deviation). Cluster 2 stays the same group of customers across retrains and rollbacks; a cluster with no counterpart gets a new number. Centers and mapping are in each training run (`registry/centers.json`).
+- **DBSCAN** has no `predict`: as champion, it assigns new customers to the closest cluster center.
+- `retrain_segmentation` reads parquet, never DuckDB, so it can run while the daily DAG holds the warehouse.
+- `mart.customer_clusters` records which version scored each row (`model_version`); Prometheus gets `airflow_segmentation_model_version` (daily), `airflow_segmentation_model_champion_version`, `airflow_segmentation_model_promotions` and `airflow_segmentation_model_rollbacks`.
+
+```shell
+airflow dags trigger retrain_segmentation                              # retrain now
+airflow dags trigger rollback_segmentation                             # back to `previous`
+airflow dags trigger rollback_segmentation --conf '{"version": 2}'     # to version 2
+python -m segmentation.registry status                                 # same without Airflow
+python -m segmentation.registry promote 3
+python -m segmentation.registry rollback
+```
+In the MLflow UI: *Models → customer_segmentation* lists the versions, their aliases and promotion tags.
+
+The CLI run (`python -m segmentation.pipeline`) still trains directly, without the registry (`model_version` empty).
+
 # 7. Drift detection
 
 `build_features` exports `mart.customer_features` to `lake/drift/current.parquet`, compared with the **reference** `drift_reference/customer_features.parquet`. The reference is a file chosen on purpose and versioned with [DVC](https://dvc.org): git keeps a small pointer (`customer_features.parquet.dvc`, with the file's md5), the data lives in the DVC remote. A run never creates or replaces it, so deleting `lake/` cannot turn a drifted run into the baseline. When the file is missing, `detect_drift` fails with `drift reference not found`.
@@ -392,6 +423,16 @@ Only promote a run you trust: from then on, every run is compared with it. `DRIF
 Per feature, Evidently computes the Wasserstein distance (normed by the reference std) between reference and current: a feature drifts above **0.1**; the dataset drifts when **≥ 50%** of the features drift. Prometheus alert `SegmentationDataDrift` (`monitoring/rules.yml`) fires on `airflow_segmentation_drift_share >= 0.5` and goes to Discord through Alertmanager; `SegmentationQualityLow` fires when the silhouette drops under 0.4.
 
 With `--drift 0.3`: spend 0.30, orders 0.34, age and recency 0 → drift share 0.5, alert fires. The clustering still finds the 4 segments (ARI 1.0): the drift moves all segments together, so it shows in the drift check, not in the clustering metrics.
+
+
+## Production model lifecyvle. Corrective actions: how one should act in case of detected data drift (human control necessary)
+
+1. Data drift scenario: the champion serves, drift arrives, the challenger is trained, both are compared, the challenger is promoted, and then the rollback puts version 1 back.
+2. No-drift scenario: the real run of 18 Nov, where the champion was kept, followed by the manual promotion and the rollback. Since no data drift was detected, the champion model remained in production while a new challenger was trained. The challenger was then manually promoted, followed by a rollback to the previous model version.
+
+Below, this animation explains how model is replaced using model registry (MLflow), using **promotion** and **rollback**. 
+
+![prod_model_lifecycle](./imgs/champion_rollback.gif)
 
 # 8. Monitoring: statsd, Prometheus, Grafana
 
