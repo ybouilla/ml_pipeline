@@ -1,5 +1,6 @@
 scikit-learn
 mlflow
+numpy
 
 # Airflow must be installed with its constraint file (see readme):
 #   pip install -r requirements.txt --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.9.3/constraints-3.10.txt"

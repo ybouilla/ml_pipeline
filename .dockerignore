@@ -33,3 +33,6 @@ monitoring/secrets
 **/.env
 
 imgs
+# documentation site sources and images (mkdocs.yml)
+docs
+site
