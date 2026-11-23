@@ -1,0 +1,58 @@
+# Documentation site: https://ybouilla.github.io/ml_pipeline/
+# Preview: pip install -r docs/requirements.txt && mkdocs serve   (http://localhost:8000)
+# Published by .github/workflows/docs.yml on every push to master.
+site_name: ML Pipelines
+site_description: End-to-end ML pipeline on synthetic customer data, with Airflow, DuckDB, MLflow, Spark and monitoring.
+site_url: https://ybouilla.github.io/ml_pipeline/
+repo_url: https://github.com/ybouilla/ml_pipeline
+repo_name: ybouilla/ml_pipeline
+edit_uri: edit/dev/docs/
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: {icon: material/weather-sunny, name: Light mode}
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Overview: index.md
+  - Pipeline:
+      - Data (Fakelake): data.md
+      - Warehouse (DuckDB): warehouse.md
+      - Auto-clustering: clustering.md
+      - Drift detection: drift.md
+  - Run it:
+      - Install: install.md
+      - Run the pipeline: run.md
+      - Reports and MLflow: reports-mlflow.md
+  - Operate:
+      - Monitoring: monitoring.md
+      - Alerts to Discord: alerts.md
+      - Logging: logging.md
+      - Sensitive data and lineage: governance.md
+  - Develop:
+      - Tests and CI: tests-ci.md
+      - Troubleshooting: troubleshooting.md
+

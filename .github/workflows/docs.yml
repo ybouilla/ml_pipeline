@@ -1,0 +1,33 @@
+# Documentation: build it on every push and PR (broken links fail), publish it from master.
+# Site: https://ybouilla.github.io/ml_pipeline/ (GitHub Pages, source: the gh-pages branch)
+name: Docs
+
+on:
+  push:
+    branches: [dev, master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # gh-deploy pushes the built site to the gh-pages branch
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install MkDocs
+        run: pip install -r docs/requirements.txt
+      - name: Build (strict: broken links and missing pages fail)
+        run: mkdocs build --strict
+      - name: Publish to GitHub Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        run: mkdocs gh-deploy --force
