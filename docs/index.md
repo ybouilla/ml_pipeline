@@ -1,26 +1,143 @@
-# ML Pipelines
-![mlflow](https://img.shields.io/badge/mlflow-%23d9ead3.svg?style=for-the-badge&logo=numpy&logoColor=blue)
-![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-017CEE?style=for-the-badge&logo=Apache%20Airflow&logoColor=white)
-![Duckdb](https://img.shields.io/badge/duckdb-%23FFF000.svg?style=for-the-badge&logo=duckdb&logoColor=black)
-![Prometheus](https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=Prometheus&logoColor=white)
-![Grafana](https://img.shields.io/badge/grafana-%23F46800.svg?style=for-the-badge&logo=grafana&logoColor=white)
-![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
-![Pytest](https://img.shields.io/badge/pytest-%23ffffff.svg?style=for-the-badge&logo=pytest&logoColor=2f9fe3)
-![Static Badge](https://img.shields.io/badge/under_progress-blue)
-*Project still ongoing ...*
+---
+hide:
+  - navigation
+  - toc
+---
 
-An end-to-end ML pipeline on synthetic customer data: data generation (Fakelake), a DuckDB warehouse, automatic customer clustering tracked in MLflow, per-cluster processing with Spark, drift detection with Evidently, orchestrated by Airflow and monitored with statsd, Prometheus, Grafana and Discord alerts.
+<div class="mlp-hero" markdown>
+<span class="mlp-eyebrow">customer_segmentation · daily Airflow DAG</span>
 
+# From fake customers to monitored segments
+
+An end-to-end ML pipeline on synthetic customer data: Fakelake generates customers, DuckDB shapes them, an automatic model search finds the segments, Spark processes each cluster, and MLflow, Prometheus, Grafana, Loki and Marquez watch every run.
+
+[Get started](install.md){ .md-button .md-button--primary }
+[See the pipeline](#the-pipeline){ .md-button }
+[Source on GitHub](https://github.com/ybouilla/ml_pipeline){ .md-button }
+</div>
+
+<div class="mlp-stats" markdown>
+<div class="mlp-stat"><strong>13,705</strong><span>customers after quality checks</span></div>
+<div class="mlp-stat"><strong>48</strong><span>model trials per training</span></div>
+<div class="mlp-stat"><strong>ARI 1.0</strong><span>true segments recovered</span></div>
+<div class="mlp-stat"><strong>every 3 days</strong><span>retrain, promote or keep the champion</span></div>
+</div>
+
+<div class="mlp-chips">
+<span>Airflow 2.9</span><span>DuckDB</span><span>scikit-learn</span><span>MLflow</span><span>Spark</span><span>Databricks</span>
+<span>Evidently</span><span>DVC</span><span>Prometheus</span><span>Grafana</span><span>Loki + Alloy</span><span>Marquez</span><span>Docker</span>
+</div>
+
+## The pipeline
+
+Click a box to open its page.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#ffffff", "primaryBorderColor": "#3b3fa8", "primaryTextColor": "#111417", "lineColor": "#8a9198", "edgeLabelBackground": "#ffffff", "fontFamily": "Inter, sans-serif"}, "themeCSS": "g.node { transition: filter .15s ease; } g.node:hover { filter: brightness(0.82) saturate(0.4); cursor: pointer; } .edgeLabel { color: #565d65; }"}}%%
+flowchart LR
+  A[Fakelake<br/>4 YAML segments] --> B[(DuckDB<br/>raw → staging → mart)]
+  B --> C{Champion model<br/>MLflow registry}
+  B --> D[Drift check<br/>Evidently vs DVC reference]
+  C --> E[Per-cluster processing<br/>Spark · local or Databricks]
+  E --> F[(Reports<br/>MLflow · Plotly)]
+  C -. every 3 days .-> G[Retrain · compare · promote]
+  G -.-> C
+  C & D & E --> H[Metrics<br/>Prometheus · Grafana]
+  C & E --> K[Logs<br/>Alloy · Loki]
+  B & E --> L[Lineage<br/>Marquez]
+  H & K --> I[Discord alerts]
+
+  click A "data/" "Data: Fakelake customer segments"
+  click B "warehouse/" "Warehouse (DuckDB)"
+  click C "clustering/" "Auto-clustering"
+  click D "drift/" "Drift detection"
+  click E "run/#53-the-customer_segmentation-dag" "The DAG and the Spark step"
+  click F "reports-mlflow/" "Reports and MLflow"
+  click G "reports-mlflow/#63-model-registry-retraining-promotion-and-rollback" "Retraining, promotion and rollback"
+  click H "monitoring/" "Monitoring"
+  click K "logging/" "Logging"
+  click L "governance/" "Sensitive data and lineage"
+  click I "alerts/" "Alerts to Discord"
+  classDef link cursor:pointer
+  class A,B,C,D,E,F,G,H,K,L,I link
 ```
-Fakelake (YAML → parquet)  →  DuckDB warehouse  →  auto-clustering  →  DuckDB mart.customer_clusters
-segmentation/fakelake/*.yaml   raw → staging → mart  │     ↓ MLflow (params, metrics, all trials, model, Plotly report)
-                                                     │     ↓ statsd → Prometheus → Grafana / Alertmanager → Discord
-                                                     │     ↓ per-cluster processing (Spark, own venv) → DuckDB mart.customer_insights
-                                                     └→ drift check (Evidently, own venv) vs reference snapshot
-```
-
-# Below an illustration of the whole pipeline:
 
 ![Animated walkthrough of the pipeline: data generation, DuckDB warehouse, auto-clustering, drift check, per-cluster Spark processing and monitoring](images/pipeline_walkthrough.gif)
 
----
+## Explore
+
+<div class="grid cards" markdown>
+
+-   :material-database-outline:{ .lg .middle } **Data and warehouse**
+
+    ---
+
+    Fakelake configs per segment, DuckDB layers, quality checks that stop the run.
+
+    [:octicons-arrow-right-24: Data](data.md) · [Warehouse](warehouse.md)
+
+-   :material-chart-scatter-plot:{ .lg .middle } **Auto-clustering**
+
+    ---
+
+    2 scalers × KMeans, Gaussian mixture, Birch and DBSCAN, scored by silhouette × (1 − noise).
+
+    [:octicons-arrow-right-24: Auto-clustering](clustering.md)
+
+-   :material-swap-horizontal:{ .lg .middle } **Champion, retraining, rollback**
+
+    ---
+
+    MLflow aliases, promotion rules, stable cluster numbers by closest centers.
+
+    [:octicons-arrow-right-24: Model registry](reports-mlflow.md#63-model-registry-retraining-promotion-and-rollback)
+
+-   :material-trending-up:{ .lg .middle } **Drift detection**
+
+    ---
+
+    Evidently against a reference versioned with DVC; alert at drift share ≥ 0.5.
+
+    [:octicons-arrow-right-24: Drift](drift.md)
+
+-   :material-monitor-dashboard:{ .lg .middle } **Monitoring and alerts**
+
+    ---
+
+    statsd → Prometheus → Grafana, alert rules and Discord notifications.
+
+    [:octicons-arrow-right-24: Monitoring](monitoring.md) · [Alerts](alerts.md)
+
+-   :material-shield-lock-outline:{ .lg .middle } **Sensitive data and lineage**
+
+    ---
+
+    Inventory of every sensitive column, lineage of each run in Marquez.
+
+    [:octicons-arrow-right-24: Governance](governance.md)
+
+</div>
+
+## Quick start
+
+=== "Command line"
+
+    ```shell
+    python -m segmentation.pipeline --no-mlflow --no-spark
+    ```
+
+=== "Docker compose"
+
+    ```shell
+    dvc pull
+    docker compose up -d --build
+    ```
+
+=== "Tests"
+
+    ```shell
+    pytest
+    ```
+
+!!! note "Synthetic data"
+    Every customer is generated by Fakelake with a fixed seed. The data is classified as if it were real (see [Sensitive data and lineage](governance.md)).
