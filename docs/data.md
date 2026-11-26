@@ -30,3 +30,47 @@ python -c "import duckdb; print(duckdb.connect('lake/warehouse.duckdb', read_onl
 ```
 A PCA illustration of the dataset
 ![img_customers](images/customer_clustering.png)
+
+## Data profiles: clean or hard
+
+The configs above give 4 well separated segments: every model recovers them (ARI 1.0). Real customers are messier, so a second profile, **`hard`**, makes them overlap and adds noise (`segmentation/generate.py`, `PROFILES`):
+
+| Step | When | `hard` setting |
+| ---- | ---- | -------------- |
+| **Overlap** | in each config, before Fakelake runs | every feature range widens by 25% of its width on both sides, into the neighbouring segments |
+| **Jitter** | after generation | each feature × a random factor around 1 (standard deviation 8%) |
+| **Outliers** | after generation | 2% of customers spend 3 to 8 times more and order 2 to 4 times more |
+| **Ambiguous customers** | after generation | 3% of customers get the behaviour of a customer from another segment, but keep their true `segment` label |
+
+Noise uses a fixed seed (42), so the hard data is the same at every run too. Values stay inside the quality checks' ranges (`quality.RANGES`), so the pipeline runs unchanged.
+
+=== "Command line"
+
+    ```shell
+    python -m segmentation.pipeline --profile hard
+    ```
+
+=== "Airflow"
+
+    ```shell
+    airflow dags trigger customer_segmentation --conf '{"profile": "hard"}'
+    ```
+
+=== "Everywhere (environment)"
+
+    ```shell
+    export SEGMENTATION_DATA_PROFILE=hard    # default profile of the CLI and of the DAG's `profile` parameter
+    ```
+
+### What the hard data reveals
+
+| Full-size data (13,7k customers) | Model chosen by the search | Silhouette | ARI |
+| -------------------------------- | -------------------------- | ---------- | --- |
+| `clean` | Gaussian mixture, k = 4 | 0.62 | 1.00 |
+| `hard` | Birch, k = 2 | 0.86 | **0.00** |
+| `hard`, log of spend / orders / recency, KMeans k = 4 (not in the pipeline) | | 0.31 | 0.86 |
+
+On hard data, the silhouette-driven search picks 2 clusters, the outliers against everyone else: a very high silhouette, and no segment found. The data is still learnable (ARI 0.86 with a log transform and 4 clusters), so this is a weakness of the method, which the clean data hid. Fixes to try: log-transform the skewed features, cap or remove outliers before the search, or score models with more than the silhouette.
+
+!!! warning "Drift and model checks are calibrated on clean data"
+    The DVC drift reference, the model quality tests (`tests/segmentation/test_model_quality.py`: k = 4, ARI ≥ 0.95) and the alert thresholds assume the `clean` profile. On `hard` data, expect the drift alert to fire, and give it its own reference (`DRIFT_REFERENCE`, see [Drift detection](drift.md)).
