@@ -108,6 +108,17 @@ def data_profile() -> str:
     return os.environ.get("SEGMENTATION_DATA_PROFILE", "clean").strip().lower()
 
 
+def k_range() -> range:
+    """Numbers of clusters the model search tries: business knowledge about how many
+    segments make sense. SEGMENTATION_K_RANGE: "2-8" (default), "3-6" or "4"."""
+    value = os.environ.get("SEGMENTATION_K_RANGE", "2-8").strip()
+    low, _, high = value.partition("-")
+    low, high = int(low), int(high or low)
+    if not 2 <= low <= high:
+        raise ValueError(f"SEGMENTATION_K_RANGE={value!r}: expected 'k' or 'low-high' with 2 <= low <= high")
+    return range(low, high + 1)
+
+
 def mlflow_artifact_root() -> Path:
     """Where a new MLflow experiment stores its artifacts when the tracking URI is not a
     server (a server stores them itself). MLFLOW_ARTIFACT_ROOT overrides it (tests)."""

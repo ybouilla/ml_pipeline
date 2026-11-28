@@ -84,7 +84,9 @@ class ModelVersion:
             ids = sorted(self.centers)
             centers = scaler.transform(np.array([self.centers[c] for c in ids]))
             raw = np.array(ids)[np.linalg.norm(Xs[:, None, :] - centers[None, :, :], axis=2).argmin(axis=1)]
-        return np.array([self.label_map.get(int(c), int(c)) if c != -1 else -1 for c in raw])
+        # a raw cluster missing from the map was too small at training (autocluster
+        # min_cluster_share): its customers are noise, like DBSCAN's
+        return np.array([self.label_map.get(int(c), -1) if c != -1 else -1 for c in raw])
 
 
 # ---------- MLflow access ----------

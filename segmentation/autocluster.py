@@ -6,6 +6,17 @@ labels; it is computed on clustered points only, so without the penalty
 DBSCAN could "win" by labelling hard points as noise. The silhouette favours
 compact, convex clusters: when ground truth exists, also check the chosen
 model with the adjusted Rand index (see train.py).
+
+A cluster smaller than `min_cluster_share` of the customers is relabelled as
+noise (-1), like DBSCAN's noise: counted in the noise penalty and left out of
+the silhouette. On noisy data (generate.py, profile "hard") the best silhouette
+was "2% outliers vs everyone else" (silhouette 0.86, ARI 0.00): a group that
+small is not a segment to act on, and its customers get no cluster.
+
+The number of clusters is not always identifiable from the data: on overlapping
+segments, silhouette, Davies-Bouldin and stability barely change from k = 2 to 6.
+`k_range` is where business knowledge goes ("between 3 and 6 segments"); the
+default comes from config.k_range() (SEGMENTATION_K_RANGE).
 """
 import time
 import warnings
@@ -30,6 +41,8 @@ class Trial:
     params: dict
     n_clusters: int = 0
     noise_fraction: float = 0.0
+    min_cluster_share: float = 0.0  # smallest kept cluster / all customers
+    tiny_clusters: int = 0          # clusters under min_cluster_share, relabelled as noise
     silhouette: float | None = None
     davies_bouldin: float | None = None
     calinski_harabasz: float | None = None
@@ -64,9 +77,12 @@ def candidates(k_range=range(2, 9), dbscan_eps=(0.3, 0.5, 0.8), random_state=0):
         yield "dbscan", {"eps": eps, "min_samples": 20}, DBSCAN(eps=eps, min_samples=20)
 
 
-def auto_cluster(X, *, scalers=("standard", "robust"), k_range=range(2, 9),
-                 dbscan_eps=(0.3, 0.5, 0.8), max_noise=0.2, sample_size=2000,
-                 random_state=0) -> SearchResult:
+def auto_cluster(X, *, scalers=("standard", "robust"), k_range=None,
+                 dbscan_eps=(0.3, 0.5, 0.8), max_noise=0.2, min_cluster_share=0.05,
+                 sample_size=2000, random_state=0) -> SearchResult:
+    if k_range is None:
+        from segmentation.config import k_range as default_k_range
+        k_range = default_k_range()
     X = np.asarray(X, dtype=float)
     trials, best = [], None
 
@@ -84,9 +100,19 @@ def auto_cluster(X, *, scalers=("standard", "robust"), k_range=range(2, 9),
                 labels = estimator.fit_predict(Xs)
             trial.fit_seconds = round(time.perf_counter() - start, 3)
 
+            # clusters under min_cluster_share become noise (-1), like DBSCAN's noise:
+            # counted in the noise penalty, left out of the silhouette
+            ids, counts = np.unique(labels[labels != -1], return_counts=True)
+            tiny = ids[counts < min_cluster_share * len(labels)]
+            if len(tiny):
+                labels = np.where(np.isin(labels, tiny), -1, labels)
+            trial.tiny_clusters = int(len(tiny))
             clustered = labels != -1
             trial.n_clusters = len(set(labels[clustered]))
             trial.noise_fraction = float(1 - clustered.mean())
+            if trial.n_clusters:
+                trial.min_cluster_share = float(np.unique(labels[clustered], return_counts=True)[1].min()
+                                                / len(labels))
             if trial.n_clusters < 2:
                 trial.rejected = f"{trial.n_clusters} cluster(s)"
             elif trial.noise_fraction > max_noise:

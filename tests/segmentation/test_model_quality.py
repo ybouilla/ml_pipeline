@@ -131,3 +131,38 @@ def test_avg_basket_still_hurts_the_clustering(data, sample):
     with_basket = data[FEATURES + ["avg_basket"]].to_numpy(dtype=float)[idx]
     assert adjusted_rand_score(segs, labels) >= MIN_ARI
     assert adjusted_rand_score(segs, auto_cluster(with_basket).labels) < MIN_ARI
+
+
+# ---------- hard data (generate.py profile "hard": overlapping, noisy segments) ----------
+
+@pytest.fixture(scope="module")
+def hard(tmp_path_factory):
+    try:
+        find_fakelake()
+    except FileNotFoundError:
+        pytest.skip("fakelake binary not found (set FAKELAKE_BIN)")
+    lake = tmp_path_factory.mktemp("hard_lake")
+    paths = Paths(lake, reference=lake / "unused_reference.parquet")
+    pipeline.step_generate(paths, profile="hard")
+    pipeline.step_load(paths)
+    pipeline.step_staging_and_quality(paths)
+    pipeline.step_features(paths)
+    with warehouse.connect(paths.warehouse) as con:
+        data = con.execute("SELECT f.*, s.segment FROM mart.customer_features f "
+                           "JOIN staging.customers s USING (customer_id) ORDER BY customer_id").df()
+    return data[FEATURES].to_numpy(dtype=float), data["segment"].to_numpy()
+
+
+def test_hard_data_outliers_are_not_a_segment(hard):
+    # before min_cluster_share: Birch k=2 isolated the 2% of outliers (ARI 0.00)
+    X, _ = hard
+    best = auto_cluster(X).best
+    assert best.min_cluster_share >= 0.05
+
+
+def test_hard_data_with_a_k_prior_finds_the_segments(hard):
+    # 3 to 6 segments (business knowledge): KMeans k=4 measured at ARI 0.73
+    X, segments = hard
+    result = auto_cluster(X, k_range=range(3, 7))
+    assert result.best.n_clusters == 4
+    assert adjusted_rand_score(segments, result.labels) >= 0.65
