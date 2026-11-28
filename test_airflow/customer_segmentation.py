@@ -26,14 +26,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from segmentation.config import (default_paths, evidently_python, spark_backend,  # noqa: E402 (standard library only)
+from segmentation.config import (data_profile, default_paths, evidently_python, spark_backend,  # noqa: E402 (standard library only)
                                  spark_python)
 from segmentation.governance import lineage  # noqa: E402 (standard library + PyYAML)
 
 
 def generate_data(params):
     from segmentation.pipeline import step_generate
-    return step_generate(default_paths(), drift=float(params["drift"]))
+    return step_generate(default_paths(), drift=float(params["drift"]), profile=params["profile"])
 
 
 def load_raw():
@@ -117,7 +117,9 @@ with DAG(
     max_active_runs=1,          # DuckDB allows a single writer
     default_args={"retries": 1},
     params={"drift": Param(0.0, type="number", minimum=0,
-                           description="simulated drift: spend and orders x (1 + drift)")},
+                           description="simulated drift: spend and orders x (1 + drift)"),
+            "profile": Param(data_profile(), enum=["clean", "hard"],
+                             description="data: clean segments, or hard (overlapping, noisy)")},
     tags=["segmentation", "duckdb", "mlflow", "evidently", "spark"],
     doc_md=__doc__,
 ) as dag:

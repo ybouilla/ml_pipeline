@@ -3,6 +3,7 @@
     python -m segmentation.pipeline              # full run, logs to MLflow
     python -m segmentation.pipeline --rows 500 --no-mlflow
     python -m segmentation.pipeline --drift 0.3  # simulate a +30% drift
+    python -m segmentation.pipeline --profile hard   # overlapping, noisy segments
     python -m segmentation.pipeline --no-spark   # skip the per-cluster Spark job
 
 Each step opens and closes its own DuckDB connection: DuckDB allows a single
@@ -23,8 +24,11 @@ from segmentation.config import (REPO_ROOT, Paths, default_paths, evidently_pyth
 from segmentation.generate import generate
 
 
-def step_generate(paths: Paths, rows: int | None = None, drift: float = 0.0) -> list[str]:
-    return [str(p) for p in generate(paths.raw_dir, rows=rows, drift=drift)]
+def step_generate(paths: Paths, rows: int | None = None, drift: float = 0.0,
+                  profile: str | None = None) -> list[str]:
+    """profile: "clean" or "hard" (default: config.data_profile(), SEGMENTATION_DATA_PROFILE)."""
+    from segmentation.config import data_profile
+    return [str(p) for p in generate(paths.raw_dir, rows=rows, drift=drift, profile=profile or data_profile())]
 
 
 def step_load(paths: Paths) -> dict[str, int]:
@@ -247,9 +251,9 @@ def step_log_drift(run_id: str | None, drift: dict) -> None:
 
 def run_all(paths: Paths | None = None, rows: int | None = None, log_to_mlflow: bool = True,
             drift: float = 0.0, check_drift: bool = True, process_clusters: bool = True,
-            **search_kwargs) -> dict:
+            profile: str | None = None, **search_kwargs) -> dict:
     paths = paths or default_paths()
-    step_generate(paths, rows, drift)
+    step_generate(paths, rows, drift, profile)
     step_load(paths)
     step_staging_and_quality(paths)
     step_features(paths)
@@ -272,6 +276,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-mlflow", action="store_true", help="do not log to MLflow")
     parser.add_argument("--drift", type=float, default=0.0,
                         help="simulate a drift: scale spend and orders by (1 + DRIFT)")
+    parser.add_argument("--profile", choices=["clean", "hard"],
+                        help="data: clean (default) or hard (overlapping, noisy segments)")
     parser.add_argument("--no-drift-check", action="store_true",
                         help="skip the Evidently drift report (no .venv-evidently)")
     parser.add_argument("--no-spark", action="store_true",
@@ -279,4 +285,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print(json.dumps(run_all(rows=args.rows, log_to_mlflow=not args.no_mlflow, drift=args.drift,
                              check_drift=not args.no_drift_check,
-                             process_clusters=not args.no_spark), indent=2, default=str))
+                             process_clusters=not args.no_spark, profile=args.profile),
+                     indent=2, default=str))

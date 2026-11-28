@@ -102,6 +102,12 @@ def spark_python() -> str:
     return os.environ.get("SPARK_PYTHON", str(REPO_ROOT / ".venv-spark" / "bin" / "python"))
 
 
+def data_profile() -> str:
+    """Which data Fakelake generates: "clean" (4 well separated segments, the default) or
+    "hard" (overlapping, noisy segments, see generate.PROFILES). SEGMENTATION_DATA_PROFILE."""
+    return os.environ.get("SEGMENTATION_DATA_PROFILE", "clean").strip().lower()
+
+
 def mlflow_artifact_root() -> Path:
     """Where a new MLflow experiment stores its artifacts when the tracking URI is not a
     server (a server stores them itself). MLFLOW_ARTIFACT_ROOT overrides it (tests)."""
