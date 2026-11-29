@@ -40,7 +40,7 @@ RUN python -m venv /home/airflow/.venv-spark \
  && /home/airflow/.venv-spark/bin/pip install --no-cache-dir -r /tmp/requirements-spark.txt
 
 COPY --chown=airflow:root segmentation /opt/ml_pipelines/segmentation
-COPY --chown=airflow:root test_airflow /opt/ml_pipelines/test_airflow
+COPY --chown=airflow:root airflow /opt/ml_pipelines/airflow
 # Drift reference, versioned with DVC: run `dvc pull` before building, or detect_drift
 # fails with "drift reference not found" (the folder itself is in git, so the build works).
 COPY --chown=airflow:root drift_reference /opt/ml_pipelines/drift_reference
@@ -52,5 +52,5 @@ ENV FAKELAKE_BIN=/usr/local/bin/fakelake \
     SPARK_PYTHON=/home/airflow/.venv-spark/bin/python \
     JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
     SEGMENTATION_LAKE_DIR=/opt/ml_pipelines/lake \
-    AIRFLOW__CORE__DAGS_FOLDER=/opt/ml_pipelines/test_airflow \
+    AIRFLOW__CORE__DAGS_FOLDER=/opt/ml_pipelines/airflow \
     AIRFLOW__CORE__LOAD_EXAMPLES=False

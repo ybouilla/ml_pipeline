@@ -1,5 +1,5 @@
 # Keep the build context small: the images only need segmentation/,
-# test_airflow/, monitoring/, grafana_dashboards/ and docker/.
+# airflow/, monitoring/, grafana_dashboards/ and docker/.
 .git
 .github
 **/__pycache__
