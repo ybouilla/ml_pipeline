@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-DAGS_FOLDER = Path(__file__).resolve().parents[2] / "test_airflow"
+DAGS_FOLDER = Path(__file__).resolve().parents[2] / "airflow"
 
 # Isolated Airflow home + SQLite, so tests never touch ~/airflow or Postgres.
 # Must be set before airflow is imported.
