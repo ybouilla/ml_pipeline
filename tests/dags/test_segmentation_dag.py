@@ -7,8 +7,8 @@ def test_segmentation_dag_task_order(dagbag):
     chain = ["generate_data", "load_raw", "staging_and_quality", "build_features"]
     downstream = {
         **{up: {down} for up, down in zip(chain, chain[1:])},
-        "build_features": {"train_clustering", "detect_drift"},
-        "train_clustering": {"emit_metrics", "log_reports", "export_clusters"},
+        "build_features": {"score_clusters", "detect_drift"},
+        "score_clusters": {"emit_metrics", "log_reports", "export_clusters"},
         "detect_drift": {"emit_metrics", "log_reports"},
         "export_clusters": {"process_clusters"},
         "process_clusters": {"load_cluster_results"},

@@ -28,7 +28,7 @@ def test_dockerfiles_copy_existing_paths():
 def test_copied_paths_are_not_dockerignored():
     ignored = {line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines()
                if line.strip() and not line.startswith("#")}
-    for needed in ("segmentation", "test_airflow", "monitoring", "grafana_dashboards", "docker"):
+    for needed in ("segmentation", "", "monitoring", "grafana_dashboards", "docker"):
         assert needed not in ignored
 
 

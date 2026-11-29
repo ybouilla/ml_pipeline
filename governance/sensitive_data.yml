@@ -1,0 +1,165 @@
+# Sensitive data inventory: every dataset the segmentation pipeline writes, every
+# column, and how sensitive it is. Reviewed like code: a new column or output must
+# be declared here, or tests/segmentation/test_governance.py fails.
+#
+# Used by:
+#   - tests/segmentation/test_governance.py: the real outputs match this file
+#     exactly, and the policy below holds
+#   - segmentation/governance.py: the lineage datasets sent to Marquez carry each
+#     column's class (schema description + a `sensitiveData` facet)
+#
+# The data is synthetic (Fakelake), but classified as if it were real.
+
+version: 1
+
+classes:
+  direct_identifier:
+    description: identifies a person on its own (email)
+    marquez_tag: PII
+  pseudonymous_id:
+    description: identifies a person once joined with another table (customer_id)
+    marquez_tag: SENSITIVE
+  quasi_identifier:
+    description: can single a person out when combined with other columns (age)
+    marquez_tag: SENSITIVE
+  personal:
+    description: behaviour of one customer (spend, orders, recency)
+    marquez_tag: SENSITIVE
+  derived_personal:
+    description: model output about one customer, i.e. profiling (cluster, scores)
+    marquez_tag: SENSITIVE
+  ground_truth:
+    description: segment the synthetic customer was generated in; would be personal in real data
+    marquez_tag: SENSITIVE
+  aggregate:
+    description: computed over a whole cluster, no individual row
+  technical:
+    description: pipeline metadata (algorithm, run ids, timestamps)
+
+# Layers where each class may appear. A class not listed may appear anywhere.
+policy:
+  direct_identifier: [raw, staging]
+
+# namespace + name = the dataset's OpenLineage identity (what Marquez shows).
+# {segment} is expanded with each Fakelake config: premium, occasional, young_frequent, lapsed.
+# stored_in: where copies of the data live, for audits and deletion requests.
+datasets:
+  - namespace: file://ml_pipelines
+    name: lake/raw/customers_{segment}.parquet
+    layer: raw
+    stored_in: [lake volume]
+    columns: &raw_columns
+      customer_id: pseudonymous_id
+      segment: ground_truth
+      email: direct_identifier
+      annual_spend: personal
+      orders_per_year: personal
+      age: quasi_identifier
+      days_since_last_order: personal
+
+  - namespace: duckdb://warehouse
+    name: raw.customers_{segment}
+    layer: raw
+    stored_in: [lake/warehouse.duckdb]
+    columns: *raw_columns
+
+  - namespace: duckdb://warehouse
+    name: staging.customers
+    layer: staging
+    stored_in: [lake/warehouse.duckdb]
+    columns: *raw_columns
+
+  - namespace: duckdb://warehouse
+    name: mart.customer_features
+    layer: mart
+    stored_in: [lake/warehouse.duckdb]
+    columns: &feature_columns
+      customer_id: pseudonymous_id
+      annual_spend: personal
+      orders_per_year: personal
+      age: quasi_identifier
+      days_since_last_order: personal
+      avg_basket: personal
+
+  - namespace: file://ml_pipelines
+    name: lake/drift/current.parquet
+    layer: export
+    stored_in: [lake volume]
+    columns: *feature_columns
+
+  - namespace: file://ml_pipelines
+    name: drift_reference/customer_features.parquet
+    layer: reference
+    stored_in: [DVC remote, repo working copy (git keeps only the .dvc pointer), Airflow image]
+    columns: *feature_columns
+
+  - namespace: duckdb://warehouse
+    name: mart.customer_clusters
+    layer: mart
+    stored_in: [lake/warehouse.duckdb]
+    columns:
+      customer_id: pseudonymous_id
+      cluster: derived_personal
+      algorithm: technical
+      mlflow_run_id: technical
+      model_version: technical
+      scored_at: technical
+
+  - namespace: duckdb://warehouse
+    name: mart.cluster_profiles
+    layer: mart
+    stored_in: [lake/warehouse.duckdb]
+    columns:
+      cluster: aggregate
+      n_customers: aggregate
+      avg_annual_spend: aggregate
+      avg_orders_per_year: aggregate
+      avg_age: aggregate
+      avg_days_since_last_order: aggregate
+      avg_basket: aggregate
+
+  - namespace: duckdb://warehouse
+    name: mart.clustered_customers
+    layer: mart
+    stored_in: [lake/warehouse.duckdb]
+    columns: &clustered_columns
+      customer_id: pseudonymous_id
+      cluster: derived_personal
+      annual_spend: personal
+      orders_per_year: personal
+      age: quasi_identifier
+      days_since_last_order: personal
+
+  - namespace: file://ml_pipelines
+    name: lake/clusters/customers.parquet
+    layer: export
+    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters (SPARK_BACKEND=databricks)"]
+    columns: *clustered_columns
+
+  - namespace: file://ml_pipelines
+    name: lake/clusters/insights
+    layer: results
+    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters/insights and table workspace.ml_pipelines.customer_insights (SPARK_BACKEND=databricks)"]
+    columns: &insight_columns
+      customer_id: pseudonymous_id
+      cluster: derived_personal
+      spend_percentile: derived_personal
+      atypicality: derived_personal
+
+  - namespace: duckdb://warehouse
+    name: mart.customer_insights
+    layer: results
+    stored_in: [lake/warehouse.duckdb]
+    columns: *insight_columns
+
+# Reports are HTML, not tables: what they reveal, for audits. Not lineage datasets.
+reports:
+  segmentation_report.html:
+    stored_in: [lake/reports, MLflow artifacts]
+    contains: [derived_personal, ground_truth, personal, aggregate]   # no customer_id
+  cluster_insights_report.html:
+    stored_in: [lake/reports, MLflow artifacts]
+    contains: [pseudonymous_id, derived_personal, personal, quasi_identifier]   # customer_id in hovers and the atypical table
+  drift_report.html:
+    stored_in: [lake/drift, MLflow artifacts]
+    contains: [aggregate]   # feature distributions only

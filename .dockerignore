@@ -1,5 +1,5 @@
 # Keep the build context small: the images only need segmentation/,
-# test_airflow/, monitoring/, grafana_dashboards/ and docker/.
+# airflow/, monitoring/, grafana_dashboards/ and docker/.
 .git
 .github
 **/__pycache__
@@ -30,5 +30,9 @@ alloy_data
 
 # secrets are mounted at runtime, never baked into an image
 monitoring/secrets
+**/.env
 
 imgs
+# documentation site sources and images (mkdocs.yml)
+docs
+site
