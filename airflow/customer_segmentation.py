@@ -86,6 +86,14 @@ def report_insights(ti):
     return step_insights_report(default_paths(), ti.xcom_pull(task_ids="score_clusters")["mlflow_run_id"])
 
 
+def publish_dashboard(ti):
+    """SPARK_BACKEND=databricks: feed the Databricks dashboard's tables (latest run + history)."""
+    from segmentation.databricks_dashboard import publish
+    metrics = dict(ti.xcom_pull(task_ids="score_clusters") or {})
+    metrics["drift_share"] = (ti.xcom_pull(task_ids="detect_drift") or {}).get("drift_share")
+    return publish(default_paths(), metrics)
+
+
 def emit_metrics(ti):
     """Send clustering quality and drift to statsd -> Prometheus (airflow_segmentation_*)."""
     from airflow.stats import Stats
@@ -178,13 +186,20 @@ with DAG(
     steps[-1] >> analysis >> PythonOperator(task_id="emit_metrics", python_callable=emit_metrics)
     analysis >> PythonOperator(task_id="log_reports", python_callable=log_reports)
 
+    load_results = PythonOperator(task_id="load_cluster_results", python_callable=load_cluster_results,
+                                  inlets=lineage("lake/clusters/insights", "mart.clustered_customers"),
+                                  outlets=lineage("mart.customer_insights"))
     (analysis[0]
      >> PythonOperator(task_id="export_clusters", python_callable=export_clusters,
                        inlets=lineage("mart.customer_clusters", "mart.customer_features"),
                        outlets=lineage("mart.clustered_customers", "lake/clusters/customers.parquet"))
      >> process_clusters(str(REPO_ROOT), default_paths().cluster_files)
-     >> PythonOperator(task_id="load_cluster_results", python_callable=load_cluster_results,
-                       inlets=lineage("lake/clusters/insights", "mart.clustered_customers"),
-                       outlets=lineage("mart.customer_insights"))
+     >> load_results
      >> PythonOperator(task_id="report_insights", python_callable=report_insights,
                        inlets=lineage("mart.customer_insights", "mart.clustered_customers")))
+
+    if spark_backend() == "databricks":
+        # dashboard tables on Databricks (databricks/segments_dashboard.lvdash.json); needs the
+        # scoring metrics and the drift share
+        [load_results, analysis[1]] >> PythonOperator(task_id="publish_dashboard",
+                                                      python_callable=publish_dashboard)

@@ -26,7 +26,7 @@ jobs:
           python-version: "3.11"
       - name: Install MkDocs
         run: pip install -r docs/requirements.txt
-      - name: Build (strict: broken links and missing pages fail)
+      - name: Build (strict broken links and missing pages fail)
         run: mkdocs build --strict
       - name: Publish to GitHub Pages
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'

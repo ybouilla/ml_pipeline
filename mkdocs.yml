@@ -96,6 +96,7 @@ nav:
       - Install: install.md
       - Run the pipeline: run.md
       - Reports and MLflow: reports-mlflow.md
+      - Deploy it on DataBricks (free edition): databricks_integration.md
   - Operate:
       - Monitoring: monitoring.md
       - Alerts to Discord: alerts.md

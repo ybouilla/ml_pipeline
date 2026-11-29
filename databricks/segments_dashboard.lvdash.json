@@ -1,0 +1,1251 @@
+{
+  "datasets": [
+    {
+      "name": "kpis",
+      "displayName": "Latest run",
+      "queryLines": [
+        "SELECT count(*) AS customers, count(DISTINCT cluster) AS clusters, count_if(atypicality > 2.0) AS atypical_customers, round(100 * avg(CASE WHEN atypicality > 2.0 THEN 1 ELSE 0 END), 1) AS atypical_pct, (SELECT max(model_version) FROM __TABLES__.run_metrics WHERE run_at = (SELECT max(run_at) FROM __TABLES__.run_metrics)) AS model_version FROM __TABLES__.customer_insights"
+      ]
+    },
+    {
+      "name": "profiles",
+      "displayName": "Segment profiles",
+      "queryLines": [
+        "SELECT concat('cluster ', i.cluster) AS segment, count(*) AS customers, round(avg(c.annual_spend)) AS avg_annual_spend, round(avg(c.orders_per_year), 1) AS avg_orders_per_year, round(avg(c.age), 1) AS avg_age, round(avg(c.days_since_last_order)) AS avg_days_since_last_order, round(avg(i.atypicality), 2) AS avg_atypicality, count_if(i.atypicality > 2.0) AS atypical_customers FROM __TABLES__.customer_insights i JOIN __TABLES__.clustered_customers c USING (customer_id, cluster) GROUP BY i.cluster ORDER BY i.cluster"
+      ]
+    },
+    {
+      "name": "customers",
+      "displayName": "Customers (latest run)",
+      "queryLines": [
+        "SELECT concat('cluster ', i.cluster) AS segment, i.customer_id, i.spend_percentile, i.atypicality, c.annual_spend, c.orders_per_year, c.age, c.days_since_last_order FROM __TABLES__.customer_insights i JOIN __TABLES__.clustered_customers c USING (customer_id, cluster)"
+      ]
+    },
+    {
+      "name": "atypical",
+      "displayName": "Most atypical customers",
+      "queryLines": [
+        "SELECT concat('cluster ', i.cluster) AS segment, i.customer_id, round(i.atypicality, 2) AS atypicality, round(i.spend_percentile, 2) AS spend_percentile, round(c.annual_spend) AS annual_spend, c.orders_per_year, c.age, c.days_since_last_order FROM __TABLES__.customer_insights i JOIN __TABLES__.clustered_customers c USING (customer_id, cluster) ORDER BY i.atypicality DESC LIMIT 25"
+      ]
+    },
+    {
+      "name": "top_spenders",
+      "displayName": "Top spenders per segment",
+      "queryLines": [
+        "SELECT concat('cluster ', i.cluster) AS segment, count(*) AS top_10pct_customers, round(avg(c.annual_spend)) AS their_avg_spend FROM __TABLES__.customer_insights i JOIN __TABLES__.clustered_customers c USING (customer_id, cluster) WHERE i.spend_percentile >= 0.9 GROUP BY i.cluster ORDER BY i.cluster"
+      ]
+    },
+    {
+      "name": "history",
+      "displayName": "Segments over time",
+      "queryLines": [
+        "SELECT run_at, concat('cluster ', cluster) AS segment, customers, atypical_customers, round(avg_annual_spend) AS avg_annual_spend FROM __TABLES__.segment_history"
+      ]
+    },
+    {
+      "name": "runs",
+      "displayName": "Runs",
+      "queryLines": [
+        "SELECT run_at, model_version, customers, clusters, round(silhouette, 3) AS silhouette, round(adjusted_rand_index, 3) AS adjusted_rand_index, round(drift_share, 2) AS drift_share FROM __TABLES__.run_metrics ORDER BY run_at DESC"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "segments",
+      "displayName": "Segments",
+      "layout": [
+        {
+          "widget": {
+            "name": "title",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "# Customer segments\n",
+                    "\n",
+                    "Latest run of the customer segmentation DAG (Spark step on Databricks). **Atypical**: atypicality above 2.0, i.e. a feature more than 2.0 robust deviations from its cluster's median. **Spend percentile** is a rank inside the cluster.\n"
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_customers",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "customers",
+                      "expression": "`customers`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "customers",
+                  "displayName": "Customers"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Customers"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_clusters",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "clusters",
+                      "expression": "`clusters`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "clusters",
+                  "displayName": "Segments"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Segments"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_atypical",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "atypical_customers",
+                      "expression": "`atypical_customers`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "atypical_customers",
+                  "displayName": "Atypical customers"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Atypical customers"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_atypical_pct",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "atypical_pct",
+                      "expression": "`atypical_pct`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "atypical_pct",
+                  "displayName": "Atypical (%)"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Atypical (%)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_model",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "model_version",
+                      "expression": "`model_version`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Champion model version",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "model_version",
+                  "displayName": "Champion model version"
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "sizes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "profiles",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "sum(customers)",
+                      "expression": "SUM(`customers`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Customers per segment",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(customers)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "spend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "customers",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "avg(annual_spend)",
+                      "expression": "AVG(`annual_spend`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "title": "segment"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg(annual_spend)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "average annual spend (\u20ac)"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Average annual spend (\u20ac) per segment"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 5,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "scatter",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "customers",
+                  "fields": [
+                    {
+                      "name": "spend_percentile",
+                      "expression": "`spend_percentile`"
+                    },
+                    {
+                      "name": "atypicality",
+                      "expression": "`atypicality`"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "spend_percentile",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "spend_percentile"
+                  }
+                },
+                "y": {
+                  "fieldName": "atypicality",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "atypicality"
+                  }
+                },
+                "color": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "title": "segment"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Spend percentile vs atypicality (one point per customer)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 8,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "atypical_bar",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "profiles",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "sum(atypical_customers)",
+                      "expression": "SUM(`atypical_customers`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "title": "segment"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(atypical_customers)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "atypical customers"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Atypical customers per segment"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 11,
+            "width": 4,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "profiles_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "profiles",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "customers",
+                      "expression": "`customers`"
+                    },
+                    {
+                      "name": "avg_annual_spend",
+                      "expression": "`avg_annual_spend`"
+                    },
+                    {
+                      "name": "avg_orders_per_year",
+                      "expression": "`avg_orders_per_year`"
+                    },
+                    {
+                      "name": "avg_age",
+                      "expression": "`avg_age`"
+                    },
+                    {
+                      "name": "avg_days_since_last_order",
+                      "expression": "`avg_days_since_last_order`"
+                    },
+                    {
+                      "name": "avg_atypicality",
+                      "expression": "`avg_atypicality`"
+                    },
+                    {
+                      "name": "atypical_customers",
+                      "expression": "`atypical_customers`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment"
+                  },
+                  {
+                    "fieldName": "customers",
+                    "displayName": "customers"
+                  },
+                  {
+                    "fieldName": "avg_annual_spend",
+                    "displayName": "avg_annual_spend"
+                  },
+                  {
+                    "fieldName": "avg_orders_per_year",
+                    "displayName": "avg_orders_per_year"
+                  },
+                  {
+                    "fieldName": "avg_age",
+                    "displayName": "avg_age"
+                  },
+                  {
+                    "fieldName": "avg_days_since_last_order",
+                    "displayName": "avg_days_since_last_order"
+                  },
+                  {
+                    "fieldName": "avg_atypicality",
+                    "displayName": "avg_atypicality"
+                  },
+                  {
+                    "fieldName": "atypical_customers",
+                    "displayName": "atypical_customers"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Segment profiles"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 19,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "atypical_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "atypical",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "customer_id",
+                      "expression": "`customer_id`"
+                    },
+                    {
+                      "name": "atypicality",
+                      "expression": "`atypicality`"
+                    },
+                    {
+                      "name": "spend_percentile",
+                      "expression": "`spend_percentile`"
+                    },
+                    {
+                      "name": "annual_spend",
+                      "expression": "`annual_spend`"
+                    },
+                    {
+                      "name": "orders_per_year",
+                      "expression": "`orders_per_year`"
+                    },
+                    {
+                      "name": "age",
+                      "expression": "`age`"
+                    },
+                    {
+                      "name": "days_since_last_order",
+                      "expression": "`days_since_last_order`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment"
+                  },
+                  {
+                    "fieldName": "customer_id",
+                    "displayName": "customer_id"
+                  },
+                  {
+                    "fieldName": "atypicality",
+                    "displayName": "atypicality"
+                  },
+                  {
+                    "fieldName": "spend_percentile",
+                    "displayName": "spend_percentile"
+                  },
+                  {
+                    "fieldName": "annual_spend",
+                    "displayName": "annual_spend"
+                  },
+                  {
+                    "fieldName": "orders_per_year",
+                    "displayName": "orders_per_year"
+                  },
+                  {
+                    "fieldName": "age",
+                    "displayName": "age"
+                  },
+                  {
+                    "fieldName": "days_since_last_order",
+                    "displayName": "days_since_last_order"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Most atypical customers (to review)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 19,
+            "width": 6,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "trends",
+      "displayName": "Over time",
+      "layout": [
+        {
+          "widget": {
+            "name": "trends_title",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "# Over time\n",
+                    "\n",
+                    "One point per run of the DAG (tables `segment_history` and `run_metrics`, appended). Segment sizes moving is what drift looks like from the business side.\n"
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "size_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "history",
+                  "fields": [
+                    {
+                      "name": "run_at",
+                      "expression": "`run_at`"
+                    },
+                    {
+                      "name": "customers",
+                      "expression": "`customers`"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "run_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "title": "run"
+                  }
+                },
+                "y": {
+                  "fieldName": "customers",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "customers"
+                  }
+                },
+                "color": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "title": "segment"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Customers per segment"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "atypical_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "history",
+                  "fields": [
+                    {
+                      "name": "run_at",
+                      "expression": "`run_at`"
+                    },
+                    {
+                      "name": "atypical_customers",
+                      "expression": "`atypical_customers`"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "run_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "title": "run"
+                  }
+                },
+                "y": {
+                  "fieldName": "atypical_customers",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "atypical customers"
+                  }
+                },
+                "color": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "title": "segment"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Atypical customers per segment"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "spend_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "history",
+                  "fields": [
+                    {
+                      "name": "run_at",
+                      "expression": "`run_at`"
+                    },
+                    {
+                      "name": "avg_annual_spend",
+                      "expression": "`avg_annual_spend`"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "run_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "title": "run"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg_annual_spend",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "average annual spend (\u20ac)"
+                  }
+                },
+                "color": {
+                  "fieldName": "segment",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "axis": {
+                    "title": "segment"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Average annual spend per segment"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "drift_trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "runs",
+                  "fields": [
+                    {
+                      "name": "run_at",
+                      "expression": "`run_at`"
+                    },
+                    {
+                      "name": "drift_share",
+                      "expression": "`drift_share`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "run_at",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "title": "run"
+                  }
+                },
+                "y": {
+                  "fieldName": "drift_share",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": "drift share"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Drift share (alert at 0.5)"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 8,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "runs_table",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "runs",
+                  "fields": [
+                    {
+                      "name": "run_at",
+                      "expression": "`run_at`"
+                    },
+                    {
+                      "name": "model_version",
+                      "expression": "`model_version`"
+                    },
+                    {
+                      "name": "customers",
+                      "expression": "`customers`"
+                    },
+                    {
+                      "name": "clusters",
+                      "expression": "`clusters`"
+                    },
+                    {
+                      "name": "silhouette",
+                      "expression": "`silhouette`"
+                    },
+                    {
+                      "name": "adjusted_rand_index",
+                      "expression": "`adjusted_rand_index`"
+                    },
+                    {
+                      "name": "drift_share",
+                      "expression": "`drift_share`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "run_at",
+                    "displayName": "run_at"
+                  },
+                  {
+                    "fieldName": "model_version",
+                    "displayName": "model_version"
+                  },
+                  {
+                    "fieldName": "customers",
+                    "displayName": "customers"
+                  },
+                  {
+                    "fieldName": "clusters",
+                    "displayName": "clusters"
+                  },
+                  {
+                    "fieldName": "silhouette",
+                    "displayName": "silhouette"
+                  },
+                  {
+                    "fieldName": "adjusted_rand_index",
+                    "displayName": "adjusted_rand_index"
+                  },
+                  {
+                    "fieldName": "drift_share",
+                    "displayName": "drift_share"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Runs"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "88cbf412",
+      "displayName": "Global Filters",
+      "layout": [
+        {
+          "widget": {
+            "name": "1a97d95c",
+            "queries": [
+              {
+                "name": "filter_segment_profiles",
+                "query": {
+                  "datasetName": "profiles",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_segment_customers",
+                "query": {
+                  "datasetName": "customers",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_segment_atypical",
+                "query": {
+                  "datasetName": "atypical",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_segment_top_spenders",
+                "query": {
+                  "datasetName": "top_spenders",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_segment_history",
+                "query": {
+                  "datasetName": "history",
+                  "fields": [
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment",
+                    "queryName": "filter_segment_profiles"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment",
+                    "queryName": "filter_segment_customers"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment",
+                    "queryName": "filter_segment_atypical"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment",
+                    "queryName": "filter_segment_top_spenders"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "segment",
+                    "queryName": "filter_segment_history"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Segment"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 2,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}

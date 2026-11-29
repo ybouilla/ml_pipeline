@@ -150,3 +150,32 @@ process_clusters ─▶ one-time serverless run of a script generated from clust
 - Tests: `tests/segmentation/test_databricks_job.py` uses a mocked workspace; a real run is opt-in: `DATABRICKS_TESTS=1 pytest tests/segmentation/test_databricks_job.py`.
 
 ![img_databrick](images/databricks2.png)
+
+### 5.8 Customer segments dashboard on Databricks
+
+With the Databricks backend, the DAG ends with `publish_dashboard`, which feeds an AI/BI dashboard, **ML Pipelines · Customer segments**, in `/Users/<you>/ml_pipelines`. The dashboard is defined in the repo, `databricks/segments_dashboard.lvdash.json`, and deployed through the API.
+
+| Page | Widgets |
+| ---- | ------- |
+| **Segments** (latest run) | customers, segments, atypical customers (count and %), champion model version · customers and average spend per segment · segment profiles (averages of the 4 features, average atypicality) · spend percentile vs atypicality, one point per customer · atypical customers per segment · the 25 most atypical customers · top 10% spenders of each segment |
+| **Over time** (one point per run) | customers, atypical customers and average spend per segment · drift share · table of runs (model version, silhouette, ARI, drift share) |
+
+*Atypical*: atypicality above 2, a feature more than 2 robust deviations from its cluster's median. The average spend percentile is left out on purpose: it is a rank inside each cluster, about 0.5 everywhere.
+
+Tables, in `workspace.ml_pipelines` (written with the SQL warehouse, no extra Spark job):
+
+| Table | Written by | Content |
+| ----- | ---------- | ------- |
+| `customer_insights` | the Databricks job | `spend_percentile`, `atypicality` per customer (latest run) |
+| `clustered_customers` | `publish_dashboard` | features + cluster per customer (latest run, replaced) |
+| `segment_history` | `publish_dashboard` | per run and segment: size, atypical customers, averages (**appended**) |
+| `run_metrics` | `publish_dashboard` | per run: model version, customers, segments, silhouette, ARI, drift share (**appended**) |
+
+```shell
+python -m segmentation.databricks_dashboard deploy    # create or update + publish the dashboard (after editing the JSON)
+python -m segmentation.databricks_dashboard publish   # feed the tables from the last local run, without the DAG
+python -m segmentation.databricks_dashboard check     # run every dashboard query on the warehouse (row counts)
+```
+
+- The SQL warehouse is the first of the workspace (`DATABRICKS_WAREHOUSE_ID` to choose). Every publish and every dashboard refresh runs SQL on it: on Free Edition, this counts toward the daily quota, so keep refreshes daily.
+- Tests: `tests/segmentation/test_databricks_dashboard.py` checks the definition (datasets, fields, grid without overlap) and the SQL that `publish` sends, with a fake warehouse.
