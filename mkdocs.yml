@@ -1,0 +1,107 @@
+# Documentation site: https://ybouilla.github.io/ml_pipeline/
+# Preview: pip install -r docs/requirements.txt && mkdocs serve   (http://localhost:8000)
+# Published by .github/workflows/docs.yml on every push to master.
+site_name: ML Pipelines
+site_description: End-to-end ML pipeline on synthetic customer data, with Airflow, DuckDB, MLflow, Spark and monitoring.
+site_url: https://ybouilla.github.io/ml_pipeline/
+repo_url: https://github.com/ybouilla/ml_pipeline
+repo_name: ybouilla/ml_pipeline
+edit_uri: edit/dev/docs/
+
+theme:
+  name: material
+  icon:
+    logo: material/chart-scatter-plot
+    repo: fontawesome/brands/github
+  favicon: images/favicon.svg
+  font:
+    text: Inter
+    code: JetBrains Mono
+  features:
+    - navigation.tabs          # sections as tabs under the header
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.instant       # page changes without full reloads
+    - navigation.instant.progress
+    - navigation.tracking
+    - navigation.top
+    - navigation.footer
+    - navigation.indexes
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+    - content.tooltips
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle: {icon: material/weather-sunny, name: Light mode}
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/ybouilla/ml_pipeline
+      name: Source on GitHub
+  generator: false
+
+copyright: ML Pipelines · synthetic data only (Fakelake)
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - md_in_html
+  - def_list
+  - footnotes
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.mark
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Pipeline:
+      - Data (Fakelake): data.md
+      - Warehouse (DuckDB): warehouse.md
+      - Auto-clustering: clustering.md
+      - Drift detection: drift.md
+  - Run it:
+      - Install: install.md
+      - Run the pipeline: run.md
+      - Reports and MLflow: reports-mlflow.md
+      - Deploy it on DataBricks (free edition): databricks_integration.md
+  - Operate:
+      - Monitoring: monitoring.md
+      - Alerts to Discord: alerts.md
+      - Logging: logging.md
+      - Sensitive data and lineage: governance.md
+  - Develop:
+      - Tests and CI: tests-ci.md
+      - Troubleshooting: troubleshooting.md

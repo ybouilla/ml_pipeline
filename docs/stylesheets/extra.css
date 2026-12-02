@@ -1,0 +1,74 @@
+/* ML Pipelines docs: deep indigo primary, teal accent; cluster colours reused for small details. */
+:root {
+  --md-primary-fg-color: #3b3fa8;
+  --md-primary-fg-color--light: #5a5fc4;
+  --md-primary-fg-color--dark: #2a2d80;
+  --md-accent-fg-color: #1a9c86;
+  --mlp-c0: #2a78d6; --mlp-c1: #eb6834; --mlp-c2: #1baf7a; --mlp-c3: #eda100;
+  --mlp-hero-from: #2a2d80; --mlp-hero-to: #1a6f8f;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #8f93ec;
+  --md-primary-fg-color--light: #a9adf2;
+  --md-primary-fg-color--dark: #6d71d9;
+  --md-accent-fg-color: #4fd1b5;
+  --md-default-bg-color: #14151c;
+  --mlp-hero-from: #1d1f52; --mlp-hero-to: #123f52;
+}
+[data-md-color-scheme="slate"] .md-header, [data-md-color-scheme="slate"] .md-tabs { background-color: #1b1d33; }
+
+.md-typeset h1, .md-typeset h2 { font-weight: 700; letter-spacing: -0.01em; }
+.md-typeset h2 { border-bottom: 1px solid var(--md-default-fg-color--lightest); padding-bottom: .3em; }
+
+/* ---------- landing hero ---------- */
+.md-typeset .mlp-hero {
+  position: relative; overflow: hidden; margin: 0 0 2rem; padding: 2.6rem 2rem 2.2rem; border-radius: 1rem;
+  color: #fff; background: linear-gradient(125deg, var(--mlp-hero-from), var(--mlp-hero-to));
+}
+.md-typeset .mlp-hero::after {   /* clusters of dots, the subject of the project */
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .35;
+  background:
+    radial-gradient(circle at 78% 30%, var(--mlp-c0) 0 5px, transparent 6px) 0 0 / 46px 38px,
+    radial-gradient(circle at 20% 70%, var(--mlp-c1) 0 4px, transparent 5px) 0 0 / 58px 44px,
+    radial-gradient(circle at 60% 60%, var(--mlp-c2) 0 3px, transparent 4px) 0 0 / 34px 50px;
+  mask-image: linear-gradient(100deg, transparent 45%, #000 100%);
+  -webkit-mask-image: linear-gradient(100deg, transparent 45%, #000 100%);
+}
+.md-typeset .mlp-hero h1 { color: #fff; margin: 0 0 .4rem; font-size: 2.3rem; line-height: 1.1; max-width: 18em; }
+.md-typeset .mlp-hero p { color: rgba(255,255,255,.88); max-width: 40em; font-size: .9rem; margin: .4rem 0; position: relative; z-index: 1; }
+.md-typeset .mlp-hero .md-button { color: #fff; border-color: rgba(255,255,255,.7); margin: .8rem .4rem 0 0; position: relative; z-index: 1; }
+.md-typeset .mlp-hero .md-button--primary { background: #fff; color: var(--mlp-hero-from); border-color: #fff; }
+.md-typeset .mlp-hero .md-button:hover { background: var(--md-accent-fg-color); border-color: var(--md-accent-fg-color); color: #fff; }
+.md-typeset .mlp-eyebrow { font-family: var(--md-code-font-family); font-size: .7rem; letter-spacing: .08em;
+  text-transform: uppercase; opacity: .8; }
+
+/* ---------- stats strip ---------- */
+.md-typeset .mlp-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .8rem; margin: 0 0 2rem; }
+.md-typeset .mlp-stat { padding: .8rem 1rem; border-radius: .6rem; border: 1px solid var(--md-default-fg-color--lightest);
+  border-left: 4px solid var(--mlp-c0); }
+.md-typeset .mlp-stat:nth-child(2) { border-left-color: var(--mlp-c1); }
+.md-typeset .mlp-stat:nth-child(3) { border-left-color: var(--mlp-c2); }
+.md-typeset .mlp-stat:nth-child(4) { border-left-color: var(--mlp-c3); }
+.md-typeset .mlp-stat strong { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.md-typeset .mlp-stat span { font-size: .72rem; color: var(--md-default-fg-color--light); }
+
+/* ---------- cards (Material grid cards) ---------- */
+.md-typeset .grid.cards > ul > li, .md-typeset .grid.cards > ol > li {
+  border-radius: .75rem; transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+}
+.md-typeset .grid.cards > ul > li:hover {
+  transform: translateY(-2px); border-color: var(--md-accent-fg-color);
+  box-shadow: 0 6px 18px rgba(0,0,0,.08);
+}
+.md-typeset .grid.cards .lg { color: var(--md-primary-fg-color); }
+
+/* tool chips under the hero */
+.md-typeset .mlp-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.5rem; }
+.md-typeset .mlp-chips span { font-size: .68rem; font-family: var(--md-code-font-family); padding: .15rem .55rem;
+  border-radius: 999px; border: 1px solid var(--md-default-fg-color--lightest); }
+
+@media (prefers-reduced-motion: reduce) { .md-typeset .grid.cards > ul > li { transition: none; } }
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .mlp-hero { padding: 1.8rem 1.2rem; }
+  .md-typeset .mlp-hero h1 { font-size: 1.7rem; }
+}

@@ -133,7 +133,8 @@ datasets:
   - namespace: file://ml_pipelines
     name: lake/clusters/customers.parquet
     layer: export
-    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters (SPARK_BACKEND=databricks)"]
+    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters (SPARK_BACKEND=databricks)",
+                "Databricks table workspace.ml_pipelines.clustered_customers (dashboard, SPARK_BACKEND=databricks)"]
     columns: *clustered_columns
 
   - namespace: file://ml_pipelines
