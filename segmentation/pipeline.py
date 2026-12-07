@@ -16,15 +16,34 @@ all are also attached to the MLflow run.
 import argparse
 import json
 import subprocess
+from datetime import datetime, timezone
 
 from segmentation import quality, warehouse
-from segmentation.config import (REPO_ROOT, Paths, default_paths, evidently_python, spark_backend,
-                                 spark_python)
+from segmentation.config import (REPO_ROOT, Paths, default_paths, evidently_python, gx_python,
+                                 spark_backend, spark_python)
 from segmentation.generate import generate
 
 
-def step_generate(paths: Paths, rows: int | None = None, drift: float = 0.0) -> list[str]:
-    return [str(p) for p in generate(paths.raw_dir, rows=rows, drift=drift)]
+def step_generate(paths: Paths, rows: int | None = None, drift: float = 0.0, age_hours: float = 0.0,
+                  keep_fraction: float = 1.0, segment: str | None = None) -> list[str]:
+    return [str(p) for p in generate(paths.raw_dir, rows=rows, drift=drift, age_hours=age_hours,
+                                     keep_fraction=keep_fraction, segment=segment)]
+
+
+def step_freshness_volume(paths: Paths, run_id: str, python: str | None = None) -> dict:
+    """Run expectations.run_checks in the Great Expectations venv (the DAG does the same
+    with @task.external_python). Returns the summary; raises if an expectation failed."""
+    code = ("import json, sys; from segmentation.expectations import run_checks; "
+            "print(json.dumps(run_checks(*sys.argv[1:]), default=str))")
+    result = subprocess.run([python or gx_python(), "-c", code, str(paths.warehouse),
+                             str(paths.reports_dir / "data_quality"), run_id],
+                            cwd=REPO_ROOT, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"freshness/volume check crashed in the GX venv:\n{result.stderr.strip()}")
+    summary = json.loads(result.stdout.strip().splitlines()[-1])
+    if not summary["success"]:
+        raise quality.DataQualityError("freshness/volume: " + "; ".join(summary["failed"]))
+    return summary
 
 
 def step_load(paths: Paths) -> dict[str, int]:
@@ -247,11 +266,13 @@ def step_log_drift(run_id: str | None, drift: dict) -> None:
 
 def run_all(paths: Paths | None = None, rows: int | None = None, log_to_mlflow: bool = True,
             drift: float = 0.0, check_drift: bool = True, process_clusters: bool = True,
-            **search_kwargs) -> dict:
+            check_freshness_volume: bool = True, **search_kwargs) -> dict:
     paths = paths or default_paths()
     step_generate(paths, rows, drift)
     step_load(paths)
     step_staging_and_quality(paths)
+    if check_freshness_volume:
+        step_freshness_volume(paths, f"cli__{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%S}")
     step_features(paths)
     metrics = step_train(paths, log_to_mlflow, **search_kwargs)
     if process_clusters:
@@ -276,7 +297,10 @@ if __name__ == "__main__":
                         help="skip the Evidently drift report (no .venv-evidently)")
     parser.add_argument("--no-spark", action="store_true",
                         help="skip the per-cluster Spark job (no .venv-spark or Java)")
+    parser.add_argument("--no-freshness-check", action="store_true",
+                        help="skip the Great Expectations freshness/volume check (no .venv-gx)")
     args = parser.parse_args()
     print(json.dumps(run_all(rows=args.rows, log_to_mlflow=not args.no_mlflow, drift=args.drift,
                              check_drift=not args.no_drift_check,
+                             check_freshness_volume=not args.no_freshness_check,
                              process_clusters=not args.no_spark), indent=2, default=str))

@@ -14,6 +14,8 @@ EXPECTED = {   # task_id: (inlets, outlets)
     "generate_data": (set(), RAW_FILES),
     "load_raw": (RAW_FILES, RAW_TABLES),
     "staging_and_quality": (RAW_TABLES, {"staging.customers"}),
+    "check_freshness_volume": ({"staging.customers"}, {"monitoring.volume_history"}),
+    "emit_quality_metrics": (set(), set()),
     "build_features": ({"staging.customers"}, {"mart.customer_features", "lake/drift/current.parquet"}),
     "score_clusters": ({"mart.customer_features", "staging.customers"},
                          {"mart.customer_clusters", "mart.cluster_profiles"}),

@@ -36,6 +36,11 @@ python -m venv .venv-evidently
 .venv-evidently/bin/pip install --no-cache-dir -r requirements-evidently.txt
 ```
 `requirements-evidently.txt` pins every package (`pip freeze` of a working venv): evidently 0.7.23 fails at import with pandas ≥ 3.1 (`ImportError: infer_dtype_from_object`). To upgrade, install the new versions in `.venv-evidently`, run `pytest tests/segmentation/test_drift.py`, then regenerate the file with `pip freeze`.
+* **Great Expectations** in its own venv as well, for the freshness and volume checks (see [Data quality](data_quality.md)); override its path with `GX_PYTHON`. Its `duckdb` must be the same version as Airflow's: both open `lake/warehouse.duckdb`.
+```shell
+python -m venv .venv-gx
+.venv-gx/bin/pip install --no-cache-dir -r requirements-gx.txt
+```
 * **DVC** (versions the drift reference, see [7. Drift detection](drift.md)), as a standalone tool so its dependencies stay out of the Airflow environment. The remote is a local folder, set in `.dvc/config.local` (not committed): set one on each machine, or a shared one (`dvc remote add -d storage s3://...`) in `.dvc/config`.
 ```shell
 uv tool install dvc            # or: pipx install dvc

@@ -72,6 +72,11 @@ jobs:
           uv venv .venv-evidently --python "$PYTHON_VERSION"
           uv pip install --python .venv-evidently/bin/python -r requirements-evidently.txt
 
+      - name: Create the Great Expectations venv
+        run: |
+          uv venv .venv-gx --python "$PYTHON_VERSION"
+          uv pip install --python .venv-gx/bin/python -r requirements-gx.txt
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

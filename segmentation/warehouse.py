@@ -43,6 +43,9 @@ def load_raw(con, raw_dir: Path) -> dict[str, int]:
         table = _check_name(f"raw.{file.stem}")
         path = str(file).replace("'", "''")
         con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM read_parquet('{path}')")
+        columns = {c for (c, *_) in con.execute(f"DESCRIBE {table}").fetchall()}
+        if "extracted_at" not in columns:   # files from before the stamp: unknown age (fails freshness)
+            con.execute(f"ALTER TABLE {table} ADD COLUMN extracted_at TIMESTAMP")
         counts[table] = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
     return counts
 

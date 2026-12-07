@@ -1,5 +1,6 @@
 import subprocess
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -21,13 +22,36 @@ def apply_drift(spec: dict, drift: float) -> dict:
     return spec
 
 
+def stamp_extraction(path: Path, extracted_at: datetime, keep_fraction: float = 1.0) -> None:
+    """Add `extracted_at` (when the source was extracted, UTC) to every row of a parquet
+    file, and keep only `keep_fraction` of its rows (a fixed-seed sample) when < 1."""
+    import duckdb
+
+    src = str(path).replace("'", "''")
+    tmp = path.with_suffix(".tmp.parquet")
+    sample = f"USING SAMPLE {keep_fraction * 100:.4f}% (bernoulli, 42)" if keep_fraction < 1 else ""
+    with duckdb.connect() as con:
+        con.execute(f"COPY (SELECT *, TIMESTAMP '{extracted_at:%Y-%m-%d %H:%M:%S}' AS extracted_at "
+                    f"FROM read_parquet('{src}') {sample}) "
+                    f"TO '{str(tmp).replace(chr(39), chr(39) * 2)}' (FORMAT parquet)")
+    tmp.replace(path)
+
+
 def generate(raw_dir: Path, configs_dir: Path = FAKELAKE_CONFIGS, rows: int | None = None,
-             fakelake_bin: str | None = None, drift: float = 0.0) -> list[Path]:
+             fakelake_bin: str | None = None, drift: float = 0.0, age_hours: float = 0.0,
+             keep_fraction: float = 1.0, segment: str | None = None) -> list[Path]:
     """Run Fakelake on every *.yaml in configs_dir and write the parquet files to raw_dir.
 
     `rows` overrides info.rows in every config (used by tests for small datasets).
     `drift` > 0 simulates a data drift (see apply_drift), e.g. 0.3 = +30%.
+    Every row gets `extracted_at` = now (UTC). Faults, for the freshness and volume
+    checks: `age_hours` makes the extraction that old (stale data), `keep_fraction` < 1
+    keeps only that share of the rows (a partial load), of every segment or only of
+    `segment` (e.g. "premium").
     """
+    if not 0 < keep_fraction <= 1:
+        raise ValueError(f"keep_fraction={keep_fraction}: expected 0 < keep_fraction <= 1")
+    extracted_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=age_hours)
     configs = sorted(configs_dir.glob("*.yaml"))
     if not configs:
         raise FileNotFoundError(f"no Fakelake config in {configs_dir}")
@@ -53,5 +77,7 @@ def generate(raw_dir: Path, configs_dir: Path = FAKELAKE_CONFIGS, rows: int | No
                                     capture_output=True, text=True)
             if result.returncode != 0 or not output.exists():
                 raise RuntimeError(f"fakelake failed on {config.name}: {result.stderr.strip()}")
+            partial = segment is None or output.stem == f"customers_{segment}"
+            stamp_extraction(output, extracted_at, keep_fraction if partial else 1.0)
             outputs.append(output)
     return outputs
