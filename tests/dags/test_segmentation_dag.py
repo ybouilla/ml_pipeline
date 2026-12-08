@@ -4,9 +4,11 @@ def test_segmentation_dag_is_loaded(dagbag):
 
 def test_segmentation_dag_task_order(dagbag):
     dag = dagbag.dags["customer_segmentation"]
-    chain = ["generate_data", "load_raw", "staging_and_quality", "build_features"]
+    chain = ["generate_data", "load_raw", "staging_and_quality", "check_freshness_volume", "build_features"]
     downstream = {
         **{up: {down} for up, down in zip(chain, chain[1:])},
+        "check_freshness_volume": {"build_features", "emit_quality_metrics"},
+        "emit_quality_metrics": set(),
         "build_features": {"score_clusters", "detect_drift"},
         "score_clusters": {"emit_metrics", "log_reports", "export_clusters"},
         "detect_drift": {"emit_metrics", "log_reports"},
@@ -31,6 +33,19 @@ def test_drift_runs_in_the_evidently_venv(dagbag):
 def test_cluster_processing_runs_in_the_spark_venv(dagbag):
     task = dagbag.dags["customer_segmentation"].get_task("process_clusters")
     assert task.python.endswith(".venv-spark/bin/python")
+
+
+def test_freshness_volume_runs_in_the_gx_venv_and_gates_the_features(dagbag):
+    dag = dagbag.dags["customer_segmentation"]
+    check = dag.get_task("check_freshness_volume")
+    assert check.python.endswith(".venv-gx/bin/python") and check.retries == 0
+    assert dag.get_task("build_features").trigger_rule == "all_success"
+    assert dag.get_task("emit_quality_metrics").trigger_rule == "all_done"   # metrics even on failure
+
+
+def test_fault_params_default_to_a_clean_run(dagbag):
+    params = dagbag.dags["customer_segmentation"].params
+    assert (params["age_hours"], params["keep_fraction"], params["partial_segment"]) == (0.0, 1.0, "")
 
 
 def test_drift_param_defaults_to_no_drift(dagbag):

@@ -91,6 +91,7 @@ nav:
       - Data (Fakelake): data.md
       - Warehouse (DuckDB): warehouse.md
       - Auto-clustering: clustering.md
+      - Data quality (freshness, volume): data_quality.md
       - Drift detection: drift.md
   - Run it:
       - Install: install.md

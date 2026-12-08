@@ -85,6 +85,21 @@ def evidently_python() -> str:
     return os.environ.get("EVIDENTLY_PYTHON", str(REPO_ROOT / ".venv-evidently" / "bin" / "python"))
 
 
+def gx_python() -> str:
+    """Python of the Great Expectations venv (its pins conflict with Airflow's, like Evidently)."""
+    return os.environ.get("GX_PYTHON", str(REPO_ROOT / ".venv-gx" / "bin" / "python"))
+
+
+# Freshness and volume checks (segmentation/expectations.py, Great Expectations).
+# Data older than this (newest extracted_at) is stale: the run stops before features.
+MAX_DATA_AGE_HOURS = float(os.environ.get("MAX_DATA_AGE_HOURS", 24))
+# Row counts, total and per segment, must stay within +-VOLUME_TOLERANCE of the
+# median of the last VOLUME_HISTORY_RUNS passing runs; checked once VOLUME_MIN_RUNS exist.
+VOLUME_TOLERANCE = float(os.environ.get("VOLUME_TOLERANCE", 0.3))
+VOLUME_HISTORY_RUNS = 7
+VOLUME_MIN_RUNS = 3
+
+
 SPARK_BACKENDS = ("local", "databricks")
 
 
