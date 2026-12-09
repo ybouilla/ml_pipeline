@@ -18,6 +18,8 @@ __pycache__/
 .venv-evidently/
 # Spark's own venv (see readme)
 .venv-spark/
+# Great Expectations' own venv (docs/install.md)
+.venv-gx/
 
 # downloaded binaries and archives
 *.tar.gz

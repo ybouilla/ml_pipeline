@@ -35,6 +35,12 @@ COPY requirements-evidently.txt /tmp/requirements-evidently.txt
 RUN python -m venv /home/airflow/.venv-evidently \
  && /home/airflow/.venv-evidently/bin/pip install --no-cache-dir -r /tmp/requirements-evidently.txt
 
+# Great Expectations (freshness and volume checks): its own venv too. Its duckdb must
+# equal Airflow's: both open the warehouse file.
+COPY requirements-gx.txt /tmp/requirements-gx.txt
+RUN python -m venv /home/airflow/.venv-gx \
+ && /home/airflow/.venv-gx/bin/pip install --no-cache-dir -r /tmp/requirements-gx.txt
+
 COPY requirements-spark.txt /tmp/requirements-spark.txt
 RUN python -m venv /home/airflow/.venv-spark \
  && /home/airflow/.venv-spark/bin/pip install --no-cache-dir -r /tmp/requirements-spark.txt
@@ -49,6 +55,7 @@ COPY --chown=airflow:root governance /opt/ml_pipelines/governance
 
 ENV FAKELAKE_BIN=/usr/local/bin/fakelake \
     EVIDENTLY_PYTHON=/home/airflow/.venv-evidently/bin/python \
+    GX_PYTHON=/home/airflow/.venv-gx/bin/python \
     SPARK_PYTHON=/home/airflow/.venv-spark/bin/python \
     JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
     SEGMENTATION_LAKE_DIR=/opt/ml_pipelines/lake \

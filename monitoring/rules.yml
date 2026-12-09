@@ -96,6 +96,24 @@ groups:
           summary: "Customer features drifted: {{ $value | humanizePercentage }} of the features"
           description: "See the Evidently report (lake/drift/drift_report.html or the MLflow run); per feature: airflow_segmentation_feature_drift."
 
+      # Freshness and volume (check_freshness_volume, Great Expectations; gauges set by
+      # emit_quality_metrics, even when the check failed). Thresholds: segmentation/config.py.
+      - alert: SegmentationDataStale
+        expr: airflow_segmentation_data_age_hours > 24
+        labels:
+          severity: critical
+        annotations:
+          summary: "Customer data is {{ $value | printf \"%.0f\" }} h old: the run stopped before features"
+          description: "Newest extracted_at in staging.customers. See lake/reports/data_quality/last_result.json and the GX Data Docs."
+
+      - alert: SegmentationVolumeAnomaly
+        expr: airflow_segmentation_quality_success == 0 and airflow_segmentation_data_age_hours <= 24
+        labels:
+          severity: critical
+        annotations:
+          summary: "Freshness/volume check failed: row counts, duplicates or segments off"
+          description: "Rows today vs expected: airflow_segmentation_row_count, airflow_segmentation_row_count_expected_min/max. Details: lake/reports/data_quality/last_result.json and the GX Data Docs."
+
       - alert: SegmentationQualityLow
         # 4 well-separated Fakelake segments give a silhouette around 0.6
         expr: airflow_segmentation_silhouette < 0.4

@@ -26,14 +26,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from segmentation.config import (default_paths, evidently_python, spark_backend,  # noqa: E402 (standard library only)
-                                 spark_python)
+from segmentation.config import (default_paths, evidently_python, gx_python,  # noqa: E402 (standard library only)
+                                 spark_backend, spark_python)
 from segmentation.governance import lineage  # noqa: E402 (standard library + PyYAML)
 
 
 def generate_data(params):
     from segmentation.pipeline import step_generate
-    return step_generate(default_paths(), drift=float(params["drift"]))
+    return step_generate(default_paths(), drift=float(params["drift"]),
+                         age_hours=float(params["age_hours"]), keep_fraction=float(params["keep_fraction"]),
+                         segment=params["partial_segment"] or None)
 
 
 def load_raw():
@@ -86,6 +88,14 @@ def report_insights(ti):
     return step_insights_report(default_paths(), ti.xcom_pull(task_ids="score_clusters")["mlflow_run_id"])
 
 
+def publish_dashboard(ti):
+    """SPARK_BACKEND=databricks: feed the Databricks dashboard's tables (latest run + history)."""
+    from segmentation.databricks_dashboard import publish
+    metrics = dict(ti.xcom_pull(task_ids="score_clusters") or {})
+    metrics["drift_share"] = (ti.xcom_pull(task_ids="detect_drift") or {}).get("drift_share")
+    return publish(default_paths(), metrics)
+
+
 def emit_metrics(ti):
     """Send clustering quality and drift to statsd -> Prometheus (airflow_segmentation_*)."""
     from airflow.stats import Stats
@@ -100,6 +110,28 @@ def emit_metrics(ti):
     Stats.gauge("segmentation.drift_share", drift["drift_share"])
     for column, score in drift["columns"].items():
         Stats.gauge(f"segmentation.drift.{column}", score)
+
+
+def emit_quality_metrics(run_id):
+    """Freshness and volume to statsd -> Prometheus (airflow_segmentation_data_age_hours, ...).
+    Runs even when the check failed: it reads the summary the check always writes."""
+    import json
+
+    from airflow.stats import Stats
+    from segmentation.expectations import RESULT_FILE
+
+    path = default_paths().reports_dir / "data_quality" / RESULT_FILE
+    summary = json.loads(path.read_text()) if path.exists() else {}
+    if summary.get("run_id") != run_id:
+        raise RuntimeError(f"no freshness/volume result for {run_id} in {path}: the check did not run")
+    Stats.gauge("segmentation.quality_success", int(summary["success"]))
+    Stats.gauge("segmentation.quality_failed_expectations", len(summary["failed"]))
+    Stats.gauge("segmentation.row_count", summary["rows"])
+    if summary["data_age_hours"] is not None:
+        Stats.gauge("segmentation.data_age_hours", summary["data_age_hours"])
+    if summary["expected_rows"]:
+        Stats.gauge("segmentation.row_count_expected_min", summary["expected_rows"][0])
+        Stats.gauge("segmentation.row_count_expected_max", summary["expected_rows"][1])
 
 
 def log_reports(ti):
@@ -117,7 +149,14 @@ with DAG(
     max_active_runs=1,          # DuckDB allows a single writer
     default_args={"retries": 1},
     params={"drift": Param(0.0, type="number", minimum=0,
-                           description="simulated drift: spend and orders x (1 + drift)")},
+                           description="simulated drift: spend and orders x (1 + drift)"),
+            # faults for the freshness and volume checks (check_freshness_volume)
+            "age_hours": Param(0.0, type="number", minimum=0,
+                               description="simulated stale data: the extraction is that many hours old"),
+            "keep_fraction": Param(1.0, type="number", exclusiveMinimum=0, maximum=1,
+                                   description="simulated partial load: keep only this share of the rows"),
+            "partial_segment": Param("", type="string",
+                                     description="apply keep_fraction to this segment only (e.g. premium)")},
     tags=["segmentation", "duckdb", "mlflow", "evidently", "spark"],
     doc_md=__doc__,
 ) as dag:
@@ -137,6 +176,23 @@ with DAG(
         sys.path.insert(0, repo_root)
         from segmentation.drift import compute_drift
         return compute_drift(**files)
+
+    # Great Expectations has its own venv too. It reads staging.customers and appends
+    # to monitoring.volume_history: it runs alone, between staging and features. No
+    # retry: the data would not change. On failure nothing downstream runs (no features,
+    # scoring or dashboard on stale or partial data).
+    @task.external_python(task_id="check_freshness_volume", python=gx_python(), expect_airflow=False,
+                          retries=0, inlets=lineage("staging.customers"),
+                          outlets=lineage("monitoring.volume_history"))
+    def check_freshness_volume(repo_root: str, warehouse: str, report_dir: str, run_id: str) -> dict:
+        import sys
+        sys.path.insert(0, repo_root)
+        from segmentation.expectations import run_checks
+        summary = run_checks(warehouse, report_dir, run_id)
+        if not summary["success"]:
+            raise ValueError("freshness/volume check failed:\n  " + "\n  ".join(summary["failed"])
+                             + f"\nData Docs: {summary['data_docs']}")
+        return {k: v for k, v in summary.items() if k != "expectations"}
 
     # Spark only reads and writes parquet (never DuckDB). SPARK_BACKEND picks where it runs.
     spark_lineage = {"inlets": lineage("lake/clusters/customers.parquet"),
@@ -163,12 +219,16 @@ with DAG(
                        inlets=lineage(RAW_FILES), outlets=lineage(RAW_TABLES)),
         PythonOperator(task_id="staging_and_quality", python_callable=staging_and_quality,
                        inlets=lineage(RAW_TABLES), outlets=lineage("staging.customers")),
+        check_freshness_volume(str(REPO_ROOT), str(default_paths().warehouse),
+                               str(default_paths().reports_dir / "data_quality"), "{{ run_id }}"),
         PythonOperator(task_id="build_features", python_callable=build_features,
                        inlets=lineage("staging.customers"),
                        outlets=lineage("mart.customer_features", "lake/drift/current.parquet")),
     ]
     for upstream, downstream in zip(steps, steps[1:]):
         upstream >> downstream
+    steps[3] >> PythonOperator(task_id="emit_quality_metrics", python_callable=emit_quality_metrics,
+                               op_kwargs={"run_id": "{{ run_id }}"}, trigger_rule="all_done")
 
     # drift only reads the parquet snapshot: it runs while scoring holds DuckDB
     analysis = [PythonOperator(task_id="score_clusters", python_callable=score_clusters,
@@ -178,13 +238,20 @@ with DAG(
     steps[-1] >> analysis >> PythonOperator(task_id="emit_metrics", python_callable=emit_metrics)
     analysis >> PythonOperator(task_id="log_reports", python_callable=log_reports)
 
+    load_results = PythonOperator(task_id="load_cluster_results", python_callable=load_cluster_results,
+                                  inlets=lineage("lake/clusters/insights", "mart.clustered_customers"),
+                                  outlets=lineage("mart.customer_insights"))
     (analysis[0]
      >> PythonOperator(task_id="export_clusters", python_callable=export_clusters,
                        inlets=lineage("mart.customer_clusters", "mart.customer_features"),
                        outlets=lineage("mart.clustered_customers", "lake/clusters/customers.parquet"))
      >> process_clusters(str(REPO_ROOT), default_paths().cluster_files)
-     >> PythonOperator(task_id="load_cluster_results", python_callable=load_cluster_results,
-                       inlets=lineage("lake/clusters/insights", "mart.clustered_customers"),
-                       outlets=lineage("mart.customer_insights"))
+     >> load_results
      >> PythonOperator(task_id="report_insights", python_callable=report_insights,
                        inlets=lineage("mart.customer_insights", "mart.clustered_customers")))
+
+    if spark_backend() == "databricks":
+        # dashboard tables on Databricks (databricks/segments_dashboard.lvdash.json); needs the
+        # scoring metrics and the drift share
+        [load_results, analysis[1]] >> PythonOperator(task_id="publish_dashboard",
+                                                      python_callable=publish_dashboard)

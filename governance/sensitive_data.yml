@@ -56,6 +56,7 @@ datasets:
       orders_per_year: personal
       age: quasi_identifier
       days_since_last_order: personal
+      extracted_at: technical            # source extraction time, for the freshness check
 
   - namespace: duckdb://warehouse
     name: raw.customers_{segment}
@@ -119,6 +120,17 @@ datasets:
       avg_basket: aggregate
 
   - namespace: duckdb://warehouse
+    name: monitoring.volume_history          # rows per segment and run (freshness/volume check)
+    layer: monitoring
+    stored_in: [lake/warehouse.duckdb]
+    columns:
+      run_id: technical
+      checked_at: technical
+      segment: aggregate
+      row_count: aggregate
+      passed: technical
+
+  - namespace: duckdb://warehouse
     name: mart.clustered_customers
     layer: mart
     stored_in: [lake/warehouse.duckdb]
@@ -133,7 +145,8 @@ datasets:
   - namespace: file://ml_pipelines
     name: lake/clusters/customers.parquet
     layer: export
-    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters (SPARK_BACKEND=databricks)"]
+    stored_in: [lake volume, "Databricks volume /Volumes/workspace/ml_pipelines/clusters (SPARK_BACKEND=databricks)",
+                "Databricks table workspace.ml_pipelines.clustered_customers (dashboard, SPARK_BACKEND=databricks)"]
     columns: *clustered_columns
 
   - namespace: file://ml_pipelines

@@ -104,3 +104,22 @@ def test_write_and_read_table_roundtrip(con):
 def test_invalid_table_names_are_refused(con, name):
     with pytest.raises(ValueError):
         warehouse.read_table(con, name)
+
+
+def test_stamp_extraction_adds_the_time_and_samples(tmp_path):
+    from datetime import datetime
+
+    from segmentation.generate import stamp_extraction
+
+    path = tmp_path / "customers_premium.parquet"
+    make_segment("premium", 0, 1000, 5000, 30, 40, 5).to_parquet(path)
+    stamp_extraction(path, datetime(2026, 1, 2, 3, 4, 5), keep_fraction=0.4)
+    df = pd.read_parquet(path)
+    assert (df["extracted_at"] == pd.Timestamp("2026-01-02 03:04:05")).all()
+    assert 300 < len(df) < 500                       # ~40%, fixed seed
+
+
+def test_staging_keeps_extracted_at_null_for_unstamped_files(con, raw_dir):
+    warehouse.load_raw(con, raw_dir)                 # fixtures have no extracted_at
+    warehouse.build_staging(con)
+    assert con.execute("SELECT count(extracted_at) FROM staging.customers").fetchone()[0] == 0
