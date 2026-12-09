@@ -64,7 +64,9 @@ jobs:
 
       - name: Install dependencies
         # mlflow: model registry tests (tests/segmentation/test_registry.py)
-        run: uv pip install duckdb scikit-learn pandas pyarrow pyyaml plotly pytest databricks-sdk==0.102.0 mlflow==3.11.1
+        # duckdb: the same version as the GX venv (requirements-gx.txt) and the Airflow image,
+        # or the GX check cannot open the warehouse file ("database file with version number ...")
+        run: uv pip install duckdb==1.5.6 scikit-learn pandas pyarrow pyyaml plotly pytest databricks-sdk==0.102.0 mlflow==3.11.1
 
       # same layout as locally: Evidently in its own venv (conflicts with Airflow's pins)
       - name: Create the Evidently venv

@@ -159,3 +159,27 @@ def test_a_failed_run_does_not_become_the_baseline(warehouse):
         assert not check(warehouse, f"partial{day}", day)["success"]
     load(warehouse, day=6)
     assert check(warehouse, "back_to_normal", 6)["success"]
+
+
+# ---------- one DuckDB version everywhere: both venvs open the same warehouse file ----------
+
+def _pin(path, package="duckdb"):
+    import re
+    found = re.findall(rf"^{package}==(\S+)", (REPO_ROOT / path).read_text(), re.M)
+    assert found, f"{package} not pinned in {path}"
+    return found[0]
+
+
+def test_duckdb_is_pinned_to_one_version():
+    import re
+    ci = re.findall(r"duckdb==(\S+)", (REPO_ROOT / ".github/workflows/build_test.yml").read_text())
+    assert ci, "duckdb not pinned in CI: the newest version writes a file format the GX venv cannot read"
+    assert {_pin("requirements-gx.txt"), _pin("docker/airflow/requirements.txt"), *ci} == {duckdb.__version__}
+
+
+def test_gx_venv_has_the_same_duckdb():
+    if not Path(gx_python()).exists():
+        pytest.skip("Great Expectations venv not found")
+    out = subprocess.run([gx_python(), "-c", "import duckdb; print(duckdb.__version__)"],
+                         capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == duckdb.__version__
