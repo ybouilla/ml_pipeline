@@ -1,0 +1,3 @@
+# Documentation site (mkdocs.yml). Kept apart from the pipeline's environments.
+mkdocs==1.6.1
+mkdocs-material==9.8.2
