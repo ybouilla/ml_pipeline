@@ -48,7 +48,19 @@ Run it alone on the current warehouse:
 
 ## Simulate a failure
 
-The DAG has parameters for each fault (all off by default):
+With Airflow running and the DAG unpaused (add `--docker` for the docker compose stack, `--dry-run` to only print the command):
+
+```shell
+python -m segmentation.faults list               # the faults
+python -m segmentation.faults baseline           # 3 clean runs, needed by the volume faults
+python -m segmentation.faults trigger stale      # one fault
+python -m segmentation.faults random             # blind test: a fault (or none) it does not name
+python -m segmentation.faults reveal             # ... and the answer
+```
+
+`random` also draws clean runs, to catch an agent that always finds something wrong. Run `baseline` first and let it finish. Answers are written to `~/.ml_pipelines_faults.jsonl` (`FAULTS_ANSWERS`), outside the repo. The run's configuration in Airflow still shows the fault's parameters, so for a fair test do not let the agent read it, nor that file.
+
+Each fault is a set of DAG parameters (all off by default), which also work directly:
 
 | Fault | Trigger | Caught by |
 | ----- | ------- | --------- |
