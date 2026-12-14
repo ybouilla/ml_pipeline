@@ -54,7 +54,9 @@ def test_staging_removes_duplicate_ids(con, raw_dir):
     warehouse.build_staging(con)
 
     assert con.execute("SELECT count(*) FROM staging.customers").fetchone()[0] == 30
-    assert any("de-duplication" in p for p in quality.check_staging(con))
+    problems = " ".join(quality.check_staging(con))
+    assert "de-duplication" in problems and "overlapping id ranges" in problems
+    assert "exact copies" not in problems
 
 
 def test_mart_drops_rows_with_missing_features(con, raw_dir):
@@ -123,3 +125,49 @@ def test_staging_keeps_extracted_at_null_for_unstamped_files(con, raw_dir):
     warehouse.load_raw(con, raw_dir)                 # fixtures have no extracted_at
     warehouse.build_staging(con)
     assert con.execute("SELECT count(extracted_at) FROM staging.customers").fetchone()[0] == 0
+
+
+# ---------- source faults (segmentation/faults.py) ----------
+
+def _stamped(tmp_path, **fault):
+    from datetime import datetime
+
+    from segmentation.generate import stamp_extraction
+
+    path = tmp_path / "customers_premium.parquet"
+    make_segment("premium", 0, 1000, 5000.5, 30, 40, 5).to_parquet(path)
+    stamp_extraction(path, datetime(2026, 1, 1), **fault)
+    return pd.read_parquet(path)
+
+
+def test_drop_column_removes_it(tmp_path):
+    assert "age" not in _stamped(tmp_path, drop_column="age").columns
+
+
+def test_text_column_writes_numbers_as_text_with_a_comma(tmp_path):
+    df = _stamped(tmp_path, text_column="annual_spend")
+    assert df["annual_spend"].iloc[0] == "5000,5"
+
+
+def test_duplicate_fraction_adds_exact_copies(tmp_path):
+    df = _stamped(tmp_path, duplicate_fraction=0.05)
+    assert 1020 < len(df) < 1080 and df.duplicated().sum() == len(df) - 1000
+
+
+@pytest.mark.parametrize("fault", [{"drop_column": "segment"}, {"text_column": "email"},
+                                   {"drop_column": "age; DROP TABLE x"}, {"duplicate_fraction": 2}])
+def test_source_faults_refuse_unknown_values(tmp_path, fault):
+    with pytest.raises(ValueError):
+        _stamped(tmp_path, **fault)
+
+
+def test_quality_names_exact_copies(con, raw_dir, tmp_path):
+    from datetime import datetime
+
+    from segmentation.generate import stamp_extraction
+
+    stamp_extraction(raw_dir / "customers_premium.parquet", datetime(2026, 1, 1), duplicate_fraction=0.5)
+    warehouse.load_raw(con, raw_dir)
+    warehouse.build_staging(con)
+    problems = " ".join(quality.check_staging(con))
+    assert "exact copies" in problems and "overlapping" not in problems

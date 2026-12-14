@@ -20,24 +20,33 @@ The environment is an end-to-end ML pipeline on synthetic customer data, so the 
 
 ## Testing agents
 
-Inject a fault with a parameter of the `customer_segmentation` DAG:
+Inject a fault, with Airflow running (add `--docker` for the docker compose stack):
 
 ```shell
-airflow dags trigger customer_segmentation --conf '{"age_hours": 30}'
+python -m segmentation.faults list               # the faults
+python -m segmentation.faults baseline           # 3 clean runs, needed by the volume faults
+python -m segmentation.faults trigger stale      # one fault
+python -m segmentation.faults random             # blind test: a fault (or none) it does not name
+python -m segmentation.faults reveal             # ... and the answer
 ```
 
-| Fault | `--conf` | What happens |
-| ----- | -------- | ------------ |
-| Stale data | `{"age_hours": 30}` | the freshness check fails, the run stops before the features |
-| Partial load | `{"keep_fraction": 0.5}` | the volume check fails (total and every segment) |
-| One segment collapses | `{"keep_fraction": 0.4, "partial_segment": "premium"}` | the total looks normal, only the per-segment check fails |
-| Data drift | `{"drift": 0.3}` | the run succeeds, the drift alert fires |
+| Fault | Parameters of the DAG run | What happens |
+| ----- | ------------------------- | ------------ |
+| `stale`: old data | `{"age_hours": 30}` | the freshness check fails, the run stops before the features |
+| `partial`: half of the rows | `{"keep_fraction": 0.5}` | the volume check fails (total and every segment) |
+| `segment`: one segment collapses | `{"keep_fraction": 0.4, "partial_segment": "premium"}` | the total looks normal, only the per-segment check fails |
+| `drift`: data drift | `{"drift": 0.3}` | the run succeeds, the drift alert fires |
+| `missing_column`: a column disappears | `{"drop_column": "age"}` | staging fails with a DuckDB Binder Error |
+| `missing_column_segment`: only in one file | `{"drop_column": "age", "partial_segment": "premium"}` | no error on the schema: the null check fails (age 23% null) |
+| `wrong_type`: numbers sent as text | `{"text_column": "annual_spend"}` | staging fails to convert `'2122,46'` to a number |
+| `duplicates`: records sent twice | `{"duplicate_fraction": 0.05}` | the quality check reports ~680 exact copies dropped |
+| `crash`: a task fails | (the `failing_dag` DAG) | a plain error in the task log |
 
 The two volume faults need 3 clean runs first, to build the baseline (see [Data quality](https://ybouilla.github.io/ml_pipeline/data_quality/)).
 
 What an agent can inspect: Airflow task states and logs (Loki), Prometheus metrics and alerts, MLflow runs and model versions, Great Expectations and Evidently reports, the DuckDB tables, and data lineage (Marquez).
 
-**Status:** the pipeline, its monitoring and the faults above are available. Planned: a set of tools for the agent, an answer key for each fault, and automatic scoring.
+**Status:** the pipeline, its monitoring and the faults above are available. Planned: a set of tools for the agent, and automatic scoring against the answers.
 
 ## The pipeline
 
