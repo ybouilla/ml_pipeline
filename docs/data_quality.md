@@ -70,6 +70,17 @@ Each fault is a set of DAG parameters (all off by default), which also work dire
 
 The volume faults need a baseline: run the DAG cleanly 3 times first.
 
+Schema and duplicate faults change the raw files themselves, as a broken upstream export would. They are caught one step earlier, by `staging_and_quality`:
+
+| Fault | `--conf` | Caught by |
+| ----- | -------- | --------- |
+| missing column | `{"drop_column": "age"}` | the staging SQL: `Binder Error: Column "age" referenced that exists in the SELECT clause - but this column cannot be referenced before it is defined` (DuckDB's message is misleading: the column is missing from the raw tables) |
+| missing column, one file | `{"drop_column": "age", "partial_segment": "premium"}` | no schema error: `UNION ALL BY NAME` fills the column with NULL, and the null check fails (`age: 23.0% nulls (max 5%)`) |
+| wrong type | `{"text_column": "annual_spend"}` | the cast in staging: `Could not convert string '2122,46…' to DOUBLE` (text with a decimal comma) |
+| duplicate records | `{"duplicate_fraction": 0.05}` | the de-duplication check: `680 raw rows dropped by de-duplication: 680 exact copies of another row (records sent twice)` |
+
+`drop_column` accepts email, annual_spend, orders_per_year, age and days_since_last_order; `text_column` the four numeric ones. All of them, like `keep_fraction`, apply to one segment with `partial_segment`. With `{"text_column": "age"}` nothing fails: whole numbers as text ("34") convert cleanly to integers, so the wrong type goes unnoticed.
+
 These are also good scenarios for testing an agent on the pipeline: the evidence is spread over the task log, the JSON summary, the Data Docs, the Prometheus metrics and `monitoring.volume_history`.
 
 ## Why a separate venv

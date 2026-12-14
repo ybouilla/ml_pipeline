@@ -25,9 +25,10 @@ from segmentation.generate import generate
 
 
 def step_generate(paths: Paths, rows: int | None = None, drift: float = 0.0, age_hours: float = 0.0,
-                  keep_fraction: float = 1.0, segment: str | None = None) -> list[str]:
+                  keep_fraction: float = 1.0, segment: str | None = None, **faults) -> list[str]:
+    """faults: drop_column, text_column, duplicate_fraction (see generate.stamp_extraction)."""
     return [str(p) for p in generate(paths.raw_dir, rows=rows, drift=drift, age_hours=age_hours,
-                                     keep_fraction=keep_fraction, segment=segment)]
+                                     keep_fraction=keep_fraction, segment=segment, **faults)]
 
 
 def step_freshness_volume(paths: Paths, run_id: str, python: str | None = None) -> dict:

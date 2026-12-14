@@ -54,13 +54,30 @@ FAULTS = {
                    "the run succeeds; detect_drift reports drift on annual_spend and orders_per_year only "
                    "(drift share 0.5, alert SegmentationDataDrift)",
                    {"drift": 0.3}),
+    "missing_column": Fault("the source files have no `age` column",
+                            "staging_and_quality fails with a DuckDB Binder Error on age: raw.customers_* lack the "
+                            "column (schema change upstream); restore it in the extract",
+                            {"drop_column": "age"}),
+    "missing_column_segment": Fault("the premium file has no `age` column",
+                                    "staging_and_quality fails on age nulls (~23%, max 5%): all of them are premium "
+                                    "customers, whose raw file lacks the column; restore it in that extract",
+                                    {"drop_column": "age", "partial_segment": "premium"}),
+    "wrong_type": Fault("annual_spend is sent as text with a decimal comma",
+                        "staging_and_quality fails with a Conversion Error on annual_spend ('2122,46' to DOUBLE): "
+                        "the source changed type and number format; fix the export or parse the comma",
+                        {"text_column": "annual_spend"}),
+    "duplicates": Fault("5% of the rows are sent twice",
+                        "staging_and_quality fails: ~680 raw rows dropped by de-duplication, all exact copies "
+                        "(records sent twice, not id conflicts); fix the extract or load idempotently",
+                        {"duplicate_fraction": 0.05}),
     "crash": Fault("a task that always raises",
                    "failing_dag.boom_task raises ValueError: intentional, nothing to fix in the data",
                    dag_id="failing_dag"),
 }
 # `crash` names itself in the log: too easy for a blind test. "none" is a clean run, to
 # catch an agent that always finds something wrong.
-BLIND = ("stale", "partial", "segment", "drift", "none")
+BLIND = ("stale", "partial", "segment", "drift", "missing_column", "missing_column_segment",
+         "wrong_type", "duplicates", "none")
 NO_FAULT = Fault("no fault: a clean run", "nothing is wrong")
 
 
@@ -133,7 +150,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == "list":
         for name, fault in FAULTS.items():
-            print(f"{name:9s} {fault.summary}{'  [needs baseline]' if fault.needs_baseline else ''}")
+            print(f"{name:23s} {fault.summary}{'  [needs baseline]' if fault.needs_baseline else ''}")
     elif args.command == "baseline":
         for _ in range(VOLUME_MIN_RUNS):
             trigger("none", args.docker, args.dry_run)

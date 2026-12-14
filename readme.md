@@ -36,6 +36,10 @@ python -m segmentation.faults reveal             # ... and the answer
 | `partial`: half of the rows | `{"keep_fraction": 0.5}` | the volume check fails (total and every segment) |
 | `segment`: one segment collapses | `{"keep_fraction": 0.4, "partial_segment": "premium"}` | the total looks normal, only the per-segment check fails |
 | `drift`: data drift | `{"drift": 0.3}` | the run succeeds, the drift alert fires |
+| `missing_column`: a column disappears | `{"drop_column": "age"}` | staging fails with a DuckDB Binder Error |
+| `missing_column_segment`: only in one file | `{"drop_column": "age", "partial_segment": "premium"}` | no error on the schema: the null check fails (age 23% null) |
+| `wrong_type`: numbers sent as text | `{"text_column": "annual_spend"}` | staging fails to convert `'2122,46'` to a number |
+| `duplicates`: records sent twice | `{"duplicate_fraction": 0.05}` | the quality check reports ~680 exact copies dropped |
 | `crash`: a task fails | (the `failing_dag` DAG) | a plain error in the task log |
 
 The two volume faults need 3 clean runs first, to build the baseline (see [Data quality](https://ybouilla.github.io/ml_pipeline/data_quality/)).

@@ -35,7 +35,9 @@ def generate_data(params):
     from segmentation.pipeline import step_generate
     return step_generate(default_paths(), drift=float(params["drift"]),
                          age_hours=float(params["age_hours"]), keep_fraction=float(params["keep_fraction"]),
-                         segment=params["partial_segment"] or None)
+                         segment=params["partial_segment"] or None,
+                         drop_column=params["drop_column"] or None, text_column=params["text_column"] or None,
+                         duplicate_fraction=float(params["duplicate_fraction"]))
 
 
 def load_raw():
@@ -155,8 +157,18 @@ with DAG(
                                description="simulated stale data: the extraction is that many hours old"),
             "keep_fraction": Param(1.0, type="number", exclusiveMinimum=0, maximum=1,
                                    description="simulated partial load: keep only this share of the rows"),
+            # schema and duplicate faults (caught by staging_and_quality)
+            "drop_column": Param("", type="string",
+                                 enum=["", "email", "annual_spend", "orders_per_year", "age", "days_since_last_order"],
+                                 description="simulated missing column: the source file lacks it"),
+            "text_column": Param("", type="string",
+                                 enum=["", "annual_spend", "orders_per_year", "age", "days_since_last_order"],
+                                 description="simulated wrong type: numbers sent as text, decimal comma"),
+            "duplicate_fraction": Param(0.0, type="number", minimum=0, maximum=1,
+                                        description="simulated duplicate records: this share of the rows sent twice"),
             "partial_segment": Param("", type="string",
-                                     description="apply keep_fraction to this segment only (e.g. premium)")},
+                                     description="apply the faults above (and keep_fraction) to this segment "
+                                                 "only (e.g. premium)")},
     tags=["segmentation", "duckdb", "mlflow", "evidently", "spark"],
     doc_md=__doc__,
 ) as dag:
