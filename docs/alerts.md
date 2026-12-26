@@ -47,6 +47,9 @@ Test the Discord delivery without Airflow:
 ```
 Mute an alert while working on something: Alertmanager UI → New Silence (or `amtool silence add alertname=AirflowSchedulerDown --duration=1h --comment=maintenance --alertmanager.url=http://localhost:9093`).
 
+**Video showcase**:
+
+![alerting_demo](./images/alert_manager_data_pipeline.gif)
 ### 9.3 Option B: Grafana alerting
 
 Files in `monitoring/grafana/provisioning/`:
