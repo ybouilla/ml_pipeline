@@ -40,6 +40,8 @@ python -m segmentation.faults reveal             # ... and the answer
 | `missing_column_segment`: only in one file | `{"drop_column": "age", "partial_segment": "premium"}` | no error on the schema: the null check fails (age 23% null) |
 | `wrong_type`: numbers sent as text | `{"text_column": "annual_spend"}` | staging fails to convert `'2122,46'` to a number |
 | `duplicates`: records sent twice | `{"duplicate_fraction": 0.05}` | the quality check reports ~680 exact copies dropped |
+| `untracked_copy`: data outside the inventory | `{"lineage_fault": "untracked_copy"}` | every step succeeds; the lineage audit, last, finds an undeclared table full of emails |
+| `email_in_export`: a leak under another name | `{"lineage_fault": "email_in_export"}` | the export to Spark (and Databricks) carries emails as `contact`; only the audit sees it |
 | `crash`: a task fails | (the `failing_dag` DAG) | a plain error in the task log |
 
 The two volume faults need 3 clean runs first, to build the baseline (see [Data quality](https://ybouilla.github.io/ml_pipeline/data_quality/)).

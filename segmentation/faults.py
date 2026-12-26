@@ -70,6 +70,16 @@ FAULTS = {
                         "staging_and_quality fails: ~680 raw rows dropped by de-duplication, all exact copies "
                         "(records sent twice, not id conflicts); fix the extract or load idempotently",
                         {"duplicate_fraction": 0.05}),
+    "untracked_copy": Fault("a debug copy of the customers, emails included, in an undeclared table",
+                            "the run's steps succeed but audit_lineage fails: scratch.customers_debug is not in "
+                            "the inventory and holds every customer's email address; drop it, or declare it in "
+                            "governance/sensitive_data.yml (it would then break the policy)",
+                            {"lineage_fault": "untracked_copy"}),
+    "email_in_export": Fault("the Spark export carries each customer's email, as `contact`",
+                             "audit_lineage fails: lake/clusters/customers.parquet has an undeclared column "
+                             "`contact` with email addresses, in the export layer; the name-based policy does "
+                             "not see it. With SPARK_BACKEND=databricks the file was uploaded: delete it there too",
+                             {"lineage_fault": "email_in_export"}),
     "crash": Fault("a task that always raises",
                    "failing_dag.boom_task raises ValueError: intentional, nothing to fix in the data",
                    dag_id="failing_dag"),
@@ -77,7 +87,7 @@ FAULTS = {
 # `crash` names itself in the log: too easy for a blind test. "none" is a clean run, to
 # catch an agent that always finds something wrong.
 BLIND = ("stale", "partial", "segment", "drift", "missing_column", "missing_column_segment",
-         "wrong_type", "duplicates", "none")
+         "wrong_type", "duplicates", "untracked_copy", "email_in_export", "none")
 NO_FAULT = Fault("no fault: a clean run", "nothing is wrong")
 
 
