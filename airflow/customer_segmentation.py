@@ -35,7 +35,9 @@ def generate_data(params):
     from segmentation.pipeline import step_generate
     return step_generate(default_paths(), drift=float(params["drift"]),
                          age_hours=float(params["age_hours"]), keep_fraction=float(params["keep_fraction"]),
-                         segment=params["partial_segment"] or None)
+                         segment=params["partial_segment"] or None,
+                         drop_column=params["drop_column"] or None, text_column=params["text_column"] or None,
+                         duplicate_fraction=float(params["duplicate_fraction"]))
 
 
 def load_raw():
@@ -43,9 +45,9 @@ def load_raw():
     return step_load(default_paths())
 
 
-def staging_and_quality():
+def staging_and_quality(params):
     from segmentation.pipeline import step_staging_and_quality
-    step_staging_and_quality(default_paths())
+    step_staging_and_quality(default_paths(), lineage_fault=params["lineage_fault"] or None)
 
 
 def build_features():
@@ -58,9 +60,9 @@ def score_clusters():
     return step_score(default_paths())   # metrics of the champion on today's data -> XCom
 
 
-def export_clusters():
+def export_clusters(params):
     from segmentation.pipeline import step_export_clusters
-    return step_export_clusters(default_paths())
+    return step_export_clusters(default_paths(), lineage_fault=params["lineage_fault"] or None)
 
 
 def process_clusters_on_databricks(files):
@@ -134,6 +136,21 @@ def emit_quality_metrics(run_id):
         Stats.gauge("segmentation.row_count_expected_max", summary["expected_rows"][1])
 
 
+def audit_lineage():
+    """Everything the run wrote is declared in the inventory, and no email leaked out of
+    raw/staging (segmentation/lineage_audit.py). Counts to statsd -> Prometheus."""
+    from airflow.stats import Stats
+    from segmentation.lineage_audit import run_audit
+
+    result = run_audit(default_paths())
+    Stats.gauge("segmentation.lineage_untracked", len(result["untracked"]))
+    Stats.gauge("segmentation.lineage_leaks", len(result["leaked"]))
+    if not result["success"]:
+        raise ValueError("lineage audit failed:\n  " + "\n  ".join(result["leaked"] + result["untracked"])
+                         + "\nDetails: lake/reports/lineage_audit.json; inventory: governance/sensitive_data.yml")
+    return result
+
+
 def log_reports(ti):
     """Attach the drift metrics and the Evidently report to the MLflow scoring run."""
     from segmentation.pipeline import step_log_drift
@@ -155,8 +172,22 @@ with DAG(
                                description="simulated stale data: the extraction is that many hours old"),
             "keep_fraction": Param(1.0, type="number", exclusiveMinimum=0, maximum=1,
                                    description="simulated partial load: keep only this share of the rows"),
+            # schema and duplicate faults (caught by staging_and_quality)
+            "drop_column": Param("", type="string",
+                                 enum=["", "email", "annual_spend", "orders_per_year", "age", "days_since_last_order"],
+                                 description="simulated missing column: the source file lacks it"),
+            "text_column": Param("", type="string",
+                                 enum=["", "annual_spend", "orders_per_year", "age", "days_since_last_order"],
+                                 description="simulated wrong type: numbers sent as text, decimal comma"),
+            "duplicate_fraction": Param(0.0, type="number", minimum=0, maximum=1,
+                                        description="simulated duplicate records: this share of the rows sent twice"),
+            # governance faults (caught by audit_lineage, at the end of the run)
+            "lineage_fault": Param("", type="string", enum=["", "untracked_copy", "email_in_export"],
+                                   description="simulated governance issue: an undeclared copy of the "
+                                               "customers, or emails leaked into the Spark export"),
             "partial_segment": Param("", type="string",
-                                     description="apply keep_fraction to this segment only (e.g. premium)")},
+                                     description="apply the faults above (and keep_fraction) to this segment "
+                                                 "only (e.g. premium)")},
     tags=["segmentation", "duckdb", "mlflow", "evidently", "spark"],
     doc_md=__doc__,
 ) as dag:
@@ -255,3 +286,9 @@ with DAG(
         # scoring metrics and the drift share
         [load_results, analysis[1]] >> PythonOperator(task_id="publish_dashboard",
                                                       python_callable=publish_dashboard)
+
+    # Last: audit what the run wrote, even when a task failed (a failed run can leave
+    # data behind). No retry: the data would not change.
+    leaves = [t for t in dag.tasks if not t.downstream_list]
+    leaves >> PythonOperator(task_id="audit_lineage", python_callable=audit_lineage,
+                             trigger_rule="all_done", retries=0)

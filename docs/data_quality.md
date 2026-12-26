@@ -48,7 +48,19 @@ Run it alone on the current warehouse:
 
 ## Simulate a failure
 
-The DAG has parameters for each fault (all off by default):
+With Airflow running and the DAG unpaused (add `--docker` for the docker compose stack, `--dry-run` to only print the command):
+
+```shell
+python -m segmentation.faults list               # the faults
+python -m segmentation.faults baseline           # 3 clean runs, needed by the volume faults
+python -m segmentation.faults trigger stale      # one fault
+python -m segmentation.faults random             # blind test: a fault (or none) it does not name
+python -m segmentation.faults reveal             # ... and the answer
+```
+
+`random` also draws clean runs, to catch an agent that always finds something wrong. Run `baseline` first and let it finish. Answers are written to `~/.ml_pipelines_faults.jsonl` (`FAULTS_ANSWERS`), outside the repo. The run's configuration in Airflow still shows the fault's parameters, so for a fair test do not let the agent read it, nor that file.
+
+Each fault is a set of DAG parameters (all off by default), which also work directly:
 
 | Fault | Trigger | Caught by |
 | ----- | ------- | --------- |
@@ -57,6 +69,17 @@ The DAG has parameters for each fault (all off by default):
 | one segment collapses | `--conf '{"keep_fraction": 0.4, "partial_segment": "premium"}'` | `segment_volumes` only: premium 1,223 vs 2,100 to 3,900 |
 
 The volume faults need a baseline: run the DAG cleanly 3 times first.
+
+Schema and duplicate faults change the raw files themselves, as a broken upstream export would. They are caught one step earlier, by `staging_and_quality`:
+
+| Fault | `--conf` | Caught by |
+| ----- | -------- | --------- |
+| missing column | `{"drop_column": "age"}` | the staging SQL: `Binder Error: Column "age" referenced that exists in the SELECT clause - but this column cannot be referenced before it is defined` (DuckDB's message is misleading: the column is missing from the raw tables) |
+| missing column, one file | `{"drop_column": "age", "partial_segment": "premium"}` | no schema error: `UNION ALL BY NAME` fills the column with NULL, and the null check fails (`age: 23.0% nulls (max 5%)`) |
+| wrong type | `{"text_column": "annual_spend"}` | the cast in staging: `Could not convert string '2122,46…' to DOUBLE` (text with a decimal comma) |
+| duplicate records | `{"duplicate_fraction": 0.05}` | the de-duplication check: `680 raw rows dropped by de-duplication: 680 exact copies of another row (records sent twice)` |
+
+`drop_column` accepts email, annual_spend, orders_per_year, age and days_since_last_order; `text_column` the four numeric ones. All of them, like `keep_fraction`, apply to one segment with `partial_segment`. With `{"text_column": "age"}` nothing fails: whole numbers as text ("34") convert cleanly to integers, so the wrong type goes unnoticed.
 
 These are also good scenarios for testing an agent on the pipeline: the evidence is spread over the task log, the JSON summary, the Data Docs, the Prometheus metrics and `monitoring.volume_history`.
 

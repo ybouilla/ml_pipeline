@@ -25,15 +25,22 @@ def check_staging(con, max_null_rate: float = 0.05) -> list[str]:
     if n_ids != n_rows:
         problems.append(f"customer_id not unique: {n_rows - n_ids} duplicates")
 
-    n_raw = sum(
-        con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-        for (t,) in con.execute(
-            "SELECT 'raw.' || table_name FROM information_schema.tables "
-            "WHERE table_schema = 'raw' AND table_name LIKE 'customers_%'"
-        ).fetchall()
-    )
+    tables = [t for (t,) in con.execute(
+        "SELECT 'raw.' || table_name FROM information_schema.tables "
+        "WHERE table_schema = 'raw' AND table_name LIKE 'customers_%'"
+    ).fetchall()]
+    raw = " UNION ALL BY NAME ".join(f"SELECT * FROM {t}" for t in tables)
+    n_raw, n_distinct = con.execute(
+        f"SELECT count(*), (SELECT count(*) FROM (SELECT DISTINCT * FROM ({raw}))) FROM ({raw})"
+    ).fetchone()
     if n_raw != n_rows:
-        problems.append(f"{n_raw - n_rows} raw rows dropped by de-duplication (overlapping customer_id ranges?)")
+        # a row sent twice, or two different customers given the same id: not the same fix
+        copies, conflicts = n_raw - n_distinct, n_distinct - n_rows
+        causes = [f"{copies} exact copies of another row (records sent twice)" if copies else "",
+                  f"{conflicts} rows sharing a customer_id with different values (overlapping id ranges)"
+                  if conflicts else ""]
+        problems.append(f"{n_raw - n_rows} raw rows dropped by de-duplication: "
+                        + ", ".join(c for c in causes if c))
 
     for column, (low, high) in RANGES.items():
         null_rate = con.execute(

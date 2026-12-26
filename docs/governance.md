@@ -24,6 +24,27 @@ python -m segmentation.governance     # every column per class, then the policy 
 
 `tests/segmentation/test_governance.py` runs the pipeline on small data and fails when a table or parquet file has a column the inventory does not declare (or declares a column that no longer exists), when a table or parquet output is not declared at all, or when the policy is broken. Adding a column or an output therefore means classifying it.
 
+`tests/dags/test_lineage.py` also checks the lineage graph itself: every declared dataset is written by exactly one task, and every dataset a task reads is written by another task (or comes from outside: the DVC drift reference). A dataset no task declares writing would show in Marquez with no upstream.
+
+### Lineage audit, after every run
+
+Those tests run in CI, on a fresh test lake. The DAG's last task, `audit_lineage` (`segmentation/lineage_audit.py`), checks the **real** lake after every run, even when a task failed (`trigger_rule="all_done"`):
+
+| Problem | Found by | Example |
+| ------- | -------- | ------- |
+| untracked output | a warehouse table or a parquet file of `lake/` the inventory does not declare | `scratch.customers_debug: not declared in the inventory (8 columns)` |
+| untracked column | a column of a declared dataset the inventory does not list | `lake/clusters/customers.parquet: undeclared column(s) ['contact']` |
+| leak | email addresses in the **values** of any text column, outside the layers the policy allows (raw, staging), whatever the column is called | `lake/clusters/customers.parquet.contact: 400 email address(es) in layer 'export'` |
+| leak in a report | email addresses in an HTML or JSON report (JavaScript license comments are skipped) | `lake/reports/x.html: 2 email address(es) in a report` |
+
+The policy check of 11.1 reads column *names*: an email copied under another name (`contact`) goes past it, the audit's value scan does not. Problems name datasets, columns and counts, never a value, so the result can go to logs, alerts and agents. It is written to `lake/reports/lineage_audit.json`; the task fails when there is a problem, and sets `airflow_segmentation_lineage_untracked` and `airflow_segmentation_lineage_leaks`, behind the alerts `SegmentationUntrackedData` (warning) and `SegmentationDataLeak` (critical).
+
+```shell
+python -m segmentation.lineage_audit       # audit lake/ now; exit 1 on a problem
+```
+
+Two faults exercise it (`python -m segmentation.faults trigger <name>`): `untracked_copy` writes a debug copy of the customers, emails included, to `scratch.customers_debug`; `email_in_export` adds each email to the Spark export as `contact`, which with `SPARK_BACKEND=databricks` is uploaded to Databricks. In both, every pipeline step succeeds: only the audit fails.
+
 ### 11.2 Lineage in Marquez
 
 ![img_marquze](images/Marquez_data_lineage.png)

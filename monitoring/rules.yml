@@ -114,6 +114,24 @@ groups:
           summary: "Freshness/volume check failed: row counts, duplicates or segments off"
           description: "Rows today vs expected: airflow_segmentation_row_count, airflow_segmentation_row_count_expected_min/max. Details: lake/reports/data_quality/last_result.json and the GX Data Docs."
 
+      # Governance (audit_lineage, segmentation/lineage_audit.py). Gauges keep the last
+      # run's value: the alert stays active until a clean run.
+      - alert: SegmentationDataLeak
+        expr: airflow_segmentation_lineage_leaks > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Email addresses found outside raw/staging ({{ $value }} place(s))"
+          description: "Direct identifiers where the policy of governance/sensitive_data.yml forbids them. Details: lake/reports/lineage_audit.json. Check where the dataset was copied (stored_in) before deleting."
+
+      - alert: SegmentationUntrackedData
+        expr: airflow_segmentation_lineage_untracked > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} output(s) or column(s) missing from the data inventory"
+          description: "Not declared in governance/sensitive_data.yml, so not in Marquez lineage nor in deletion requests. Details: lake/reports/lineage_audit.json."
+
       - alert: SegmentationQualityLow
         # 4 well-separated Fakelake segments give a silhouette around 0.6
         expr: airflow_segmentation_silhouette < 0.4

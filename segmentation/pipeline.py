@@ -17,6 +17,7 @@ import argparse
 import json
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 from segmentation import quality, warehouse
 from segmentation.config import (REPO_ROOT, Paths, default_paths, evidently_python, gx_python,
@@ -25,9 +26,10 @@ from segmentation.generate import generate
 
 
 def step_generate(paths: Paths, rows: int | None = None, drift: float = 0.0, age_hours: float = 0.0,
-                  keep_fraction: float = 1.0, segment: str | None = None) -> list[str]:
+                  keep_fraction: float = 1.0, segment: str | None = None, **faults) -> list[str]:
+    """faults: drop_column, text_column, duplicate_fraction (see generate.stamp_extraction)."""
     return [str(p) for p in generate(paths.raw_dir, rows=rows, drift=drift, age_hours=age_hours,
-                                     keep_fraction=keep_fraction, segment=segment)]
+                                     keep_fraction=keep_fraction, segment=segment, **faults)]
 
 
 def step_freshness_volume(paths: Paths, run_id: str, python: str | None = None) -> dict:
@@ -51,10 +53,24 @@ def step_load(paths: Paths) -> dict[str, int]:
         return warehouse.load_raw(con, paths.raw_dir)
 
 
-def step_staging_and_quality(paths: Paths) -> None:
+LINEAGE_FAULTS = ("untracked_copy", "email_in_export")
+
+
+def _check_lineage_fault(fault: str | None) -> None:
+    if fault and fault not in LINEAGE_FAULTS:
+        raise ValueError(f"lineage_fault={fault!r}: expected one of {LINEAGE_FAULTS}")
+
+
+def step_staging_and_quality(paths: Paths, lineage_fault: str | None = None) -> None:
+    """lineage_fault="untracked_copy" also writes a debug copy of the customers, emails
+    included, to a table the inventory does not declare (caught by lineage_audit)."""
+    _check_lineage_fault(lineage_fault)
     with warehouse.connect(paths.warehouse) as con:
         warehouse.build_staging(con)
         quality.assert_quality(con)
+        if lineage_fault == "untracked_copy":
+            con.execute("CREATE SCHEMA IF NOT EXISTS scratch")
+            con.execute("CREATE OR REPLACE TABLE scratch.customers_debug AS SELECT * FROM staging.customers")
 
 
 def step_features(paths: Paths) -> int:
@@ -190,12 +206,21 @@ def step_compare(paths: Paths, challenger_version: int, mlflow_uri: str | None =
     return {"challenger": ev_challenger, "champion": ev_champion, "promote": promote, "reason": reason}
 
 
-def step_export_clusters(paths: Paths) -> int:
+def step_export_clusters(paths: Paths, lineage_fault: str | None = None) -> int:
     """Snapshot the clustered customers to parquet, the input of the Spark job
-    (Spark never opens DuckDB: it has a single writer)."""
+    (Spark never opens DuckDB: it has a single writer).
+    lineage_fault="email_in_export" adds each customer's email to the export, as a column
+    named `contact`: the file goes to Spark, and to Databricks with SPARK_BACKEND=databricks."""
+    _check_lineage_fault(lineage_fault)
     with warehouse.connect(paths.warehouse) as con:
         warehouse.run_sql_file(con, "mart_clustered_customers.sql")
         warehouse.export_parquet(con, "mart.clustered_customers", paths.cluster_files["input_path"])
+        if lineage_fault == "email_in_export":
+            path = str(paths.cluster_files["input_path"]).replace("'", "''")
+            con.execute(f"""COPY (SELECT c.*, s.email AS contact FROM read_parquet('{path}') c
+                                  JOIN staging.customers s USING (customer_id))
+                            TO '{path}.tmp' (FORMAT parquet)""")
+            Path(f"{path}.tmp").replace(path)
         return con.execute("SELECT count(*) FROM mart.clustered_customers").fetchone()[0]
 
 
@@ -266,17 +291,21 @@ def step_log_drift(run_id: str | None, drift: dict) -> None:
 
 def run_all(paths: Paths | None = None, rows: int | None = None, log_to_mlflow: bool = True,
             drift: float = 0.0, check_drift: bool = True, process_clusters: bool = True,
-            check_freshness_volume: bool = True, **search_kwargs) -> dict:
+            check_freshness_volume: bool = True, lineage_fault: str | None = None,
+            **search_kwargs) -> dict:
+    """The whole pipeline; ends with the lineage audit (metrics["lineage_audit"])."""
+    from segmentation.lineage_audit import run_audit
+
     paths = paths or default_paths()
     step_generate(paths, rows, drift)
     step_load(paths)
-    step_staging_and_quality(paths)
+    step_staging_and_quality(paths, lineage_fault)
     if check_freshness_volume:
         step_freshness_volume(paths, f"cli__{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%S}")
     step_features(paths)
     metrics = step_train(paths, log_to_mlflow, **search_kwargs)
     if process_clusters:
-        step_export_clusters(paths)
+        step_export_clusters(paths, lineage_fault)
         step_process_clusters(paths)
         metrics["n_customer_insights"] = step_load_cluster_results(paths)
         metrics["insights"] = step_insights_metrics(paths)
@@ -284,6 +313,7 @@ def run_all(paths: Paths | None = None, rows: int | None = None, log_to_mlflow: 
     if check_drift:
         metrics["drift"] = step_drift(paths)
         step_log_drift(metrics["mlflow_run_id"], metrics["drift"])
+    metrics["lineage_audit"] = run_audit(paths)
     return metrics
 
 

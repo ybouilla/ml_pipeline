@@ -28,6 +28,7 @@ EXPECTED = {   # task_id: (inlets, outlets)
     "report_insights": ({"mart.customer_insights", "mart.clustered_customers"}, set()),
     "emit_metrics": (set(), set()),
     "log_reports": (set(), set()),
+    "audit_lineage": (set(), set()),
 }
 
 
@@ -46,6 +47,26 @@ def test_task_lineage(dag, task_id):
     inlets, outlets = EXPECTED[task_id]
     assert {d.name for d in task.inlets} == inlets
     assert {d.name for d in task.outlets} == outlets
+
+
+EXTERNAL = {"drift_reference/customer_features.parquet"}   # versioned with DVC, not written by a run
+
+
+def test_every_inventory_dataset_has_exactly_one_producer(dag):
+    """A dataset no task declares writing has no upstream in Marquez: its lineage is lost."""
+    producers = {}
+    for task in dag.tasks:
+        for d in task.outlets:
+            producers.setdefault(d.name, []).append(task.task_id)
+    declared = {d["name"] for d in governance.datasets()} - EXTERNAL
+    assert {n for n in declared if n not in producers} == set(), "declared but written by no task"
+    assert {n: t for n, t in producers.items() if len(t) > 1} == {}, "written by several tasks"
+
+
+def test_every_input_comes_from_a_task_or_outside(dag):
+    produced = {d.name for t in dag.tasks for d in t.outlets} | EXTERNAL
+    read = {d.name for t in dag.tasks for d in t.inlets}
+    assert read - produced == set(), "read but never written: a gap in the lineage graph"
 
 
 def test_lineage_datasets_carry_the_sensitivity_classes(dag):

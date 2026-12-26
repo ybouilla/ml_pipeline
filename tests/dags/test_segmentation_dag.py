@@ -8,21 +8,29 @@ def test_segmentation_dag_task_order(dagbag):
     downstream = {
         **{up: {down} for up, down in zip(chain, chain[1:])},
         "check_freshness_volume": {"build_features", "emit_quality_metrics"},
-        "emit_quality_metrics": set(),
+        "emit_quality_metrics": {"audit_lineage"},
         "build_features": {"score_clusters", "detect_drift"},
         "score_clusters": {"emit_metrics", "log_reports", "export_clusters"},
         "detect_drift": {"emit_metrics", "log_reports"},
         "export_clusters": {"process_clusters"},
         "process_clusters": {"load_cluster_results"},
         "load_cluster_results": {"report_insights"},
-        "report_insights": set(),
-        "emit_metrics": set(),
-        "log_reports": set(),
+        "report_insights": {"audit_lineage"},
+        "emit_metrics": {"audit_lineage"},
+        "log_reports": {"audit_lineage"},
+        "audit_lineage": set(),
     }
 
     assert set(dag.task_ids) == set(downstream)
     for task_id, expected in downstream.items():
         assert dag.get_task(task_id).downstream_task_ids == expected
+
+
+def test_lineage_audit_runs_last_even_after_a_failure(dagbag):
+    dag = dagbag.dags["customer_segmentation"]
+    audit = dag.get_task("audit_lineage")
+    assert audit.trigger_rule == "all_done" and audit.retries == 0
+    assert [t.task_id for t in dag.tasks if not t.downstream_list] == ["audit_lineage"]
 
 
 def test_drift_runs_in_the_evidently_venv(dagbag):
