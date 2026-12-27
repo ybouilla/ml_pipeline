@@ -47,6 +47,9 @@ Test the Discord delivery without Airflow:
 ```
 Mute an alert while working on something: Alertmanager UI → New Silence (or `amtool silence add alertname=AirflowSchedulerDown --duration=1h --comment=maintenance --alertmanager.url=http://localhost:9093`).
 
+**Video showcase**:
+
+![alerting_demo](./images/alert_manager_data_pipeline.gif)
 ### 9.3 Option B: Grafana alerting
 
 Files in `monitoring/grafana/provisioning/`:
@@ -70,7 +73,7 @@ then in Grafana: Alerting → Alert rules (folder *Airflow*) and Alerting → Co
 
 | Alert | How to trigger | Fires after |
 | ----- | -------------- | ----------- |
-| `AirflowTaskFailed`, `AirflowDagRunFailed` | `airflow dags unpause failing_dag && airflow dags trigger failing_dag` (`test_airflow/failing_dag.py` always fails) | ~1 min |
+| `AirflowTaskFailed`, `AirflowDagRunFailed` | `airflow dags unpause failing_dag && airflow dags trigger failing_dag` (`airflow/failing_dag.py` always fails) | ~1 min |
 | `AirflowSchedulerDown` | stop `airflow scheduler` | ~3 min |
 | `StatsdExporterDown` | stop statsd_exporter | ~1-2 min |
 | `AirflowDagImportErrors` | add a file with a syntax error to the DAG folder | ~6 min |

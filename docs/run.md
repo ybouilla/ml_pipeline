@@ -13,7 +13,7 @@ python -m segmentation.pipeline --no-spark      # skip the per-cluster Spark job
 
 **Set Airflow's DAG folder (important)**
 ```shell
-export AIRFLOW__CORE__DAGS_FOLDER=/path/to/ml_pipelines/test_airflow
+export AIRFLOW__CORE__DAGS_FOLDER=/path/to/ml_pipelines/airflow
 ```
 then check the path. If this runs without error, you are good to go:
 ```shell
@@ -30,7 +30,7 @@ airflow scheduler
 ![airflow_img](images/airflow_ui.png)
 ### 5.3 The `customer_segmentation` DAG
 
-`test_airflow/customer_segmentation.py`, `@daily`, one active run at a time (DuckDB has a single writer):
+`airflow/customer_segmentation.py`, `@daily`, one active run at a time (DuckDB has a single writer):
 ```shell
 airflow dags unpause customer_segmentation
 airflow dags trigger customer_segmentation
@@ -48,7 +48,7 @@ score_clusters → export_clusters → process_clusters (Spark) → load_cluster
 
 `emit_metrics` sends `segmentation.silhouette`, `segmentation.adjusted_rand_index`, `segmentation.drift_share`... to statsd, visible in Prometheus as `airflow_segmentation_*` (per-feature drift: `airflow_segmentation_feature_drift{feature=...}`).
 
-Other DAGs in `test_airflow/`: `minimal_airflow.py` (`minimal_dag`, a hello-world DAG) and `failing_dag.py` (always fails, used to test the alerts).
+Other DAGs in `airflow/`: `minimal_airflow.py` (`minimal_dag`, a hello-world DAG) and `failing_dag.py` (always fails, used to test the alerts).
 
 ### 5.4 Useful Airflow commands
 
@@ -98,7 +98,7 @@ One image per service, in `docker/<service>/Dockerfile` (build context = repo ro
 | `marquez-web` | `marquezproject/marquez-web:0.50.0` | [3001](http://localhost:3001) | Marquez UI: lineage graph, datasets and the class of each column |
 | `marquez-db` | `postgres:14.15` | - | Marquez's database |
 
-The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages of `docker/airflow/requirements.txt`, the Fakelake binary (checksum verified), the Evidently venv, the Spark venv with Java 17, and the `segmentation/` + `test_airflow/` code. Rebuild it after changing the code (`docker compose up -d --build`).
+The Airflow image adds to `apache/airflow:2.9.3-python3.11`: the Python packages of `docker/airflow/requirements.txt`, the Fakelake binary (checksum verified), the Evidently venv, the Spark venv with Java 17, and the `segmentation/` + `airflow/` code. Rebuild it after changing the code (`docker compose up -d --build`).
 
 ```shell
 # once: the Discord webhook is a compose secret, shared by Alertmanager and Grafana
